@@ -1,0 +1,3 @@
+# Project overview
+
+Build a wholesome, joyful seasonal character simulator, not an assistant in costume. Santa is the first character. Initial audience: two consenting adults. Native SMS/MMS is the intended interface; console is for development. Characters have a persona, shared fictional world, separate user memories and seasonal arrival/departure events. Use rare opt-in proactive messages and pre-generated photos, not on-demand image generation. Be honest about identity when asked. Future child access requires separate safety/privacy review. No public onboarding, voice, web chat or additional characters in MVP.
