@@ -1,8 +1,8 @@
 # Holiday Characters
 
-A local-first seasonal character simulator. Santa Claus is the first character. See [project overview](docs/project-overview.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md).
+A local-first seasonal character simulator. Santa Claus is the first planned character. See [project overview](docs/project-overview.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md).
 
-## Development on Loon
+## Development
 
 Requires Python 3.10+, Docker Compose and existing Ollama.
 
@@ -15,10 +15,17 @@ python -m pip install -e '.[dev]'
 ruff check .
 ruff format --check .
 pytest
-docker compose up --build -d
-curl http://127.0.0.1:8085/health
+OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console characters/test
 ```
 
-Expected health response: `{"status":"ok"}`. Stop with `docker compose down` (preserves named volume). This foundation does not yet call Ollama. The container host alias requires Ollama to listen on a reachable host interface; verify connectivity in the next PR without exposing Ollama publicly. For native development use `http://127.0.0.1:11434` as the Ollama URL. Configuration variables are reserved for upcoming functionality. Never commit `.env` or runtime data.
+The test character is Pip. Type /quit to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
 
-Deploy only approved milestone releases to Pileated; deployment automation is deferred.
+For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
+
+```sh
+docker compose up --build -d --wait
+curl http://127.0.0.1:8085/health
+docker compose exec app python -m holiday_characters.console characters/test
+```
+
+Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Deploy only approved milestone releases to Pileated; deployment automation is deferred.

@@ -2,6 +2,7 @@ FROM python:3.10-slim
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
+COPY characters ./characters
 RUN pip install --no-cache-dir . && useradd --create-home appuser && mkdir -p /app/data && chown appuser:appuser /app/data
 USER appuser
 EXPOSE 8000

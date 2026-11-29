@@ -8,5 +8,18 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - app_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: "${APP_BRIDGE:-br-holiday}"
+    ipam:
+      config:
+        - subnet: "${APP_SUBNET:-172.18.0.0/16}"
 volumes:
   app_data:
