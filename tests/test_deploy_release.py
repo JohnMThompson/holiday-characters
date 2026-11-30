@@ -15,6 +15,8 @@ def run_deployer(
     dirty=False,
     lock=False,
     git_dir=True,
+    container="running",
+    recover_health=False,
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -38,13 +40,15 @@ if [[ "$*" == *"api.github.com"* ]]; then
   [[ "{failure}" != api ]] || exit 22
   cat "{response_file}"
 else
-  [[ "{failure}" != health ]] || exit 22
-  [[ "{failure}" != health && "{failure}" != rollback-health ]] || exit 22
+  echo "health" >> "{log_file}"
+  if [[ "{failure}" == health ]]; then
+    if [[ "{recover_health}" != true ]] || ! grep -q 'up -d --no-build --force-recreate app' "{log_file}"; then exit 22; fi
+  fi
 fi
 ''',
         "jq": """#!/bin/bash
 if [[ "$1" == -er ]]; then
-  python -c 'import json,sys; r=json.load(sys.stdin); r=[x for x in r if x.get("draft") is False and x.get("prerelease") is False and x.get("published_at") and __import__("re").fullmatch(r"v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)",x.get("tag_name",""))]; print(json.dumps(sorted(r,key=lambda x:x["published_at"])[-1]) if r else "")'
+  python -c 'import json,re,sys; r=json.load(sys.stdin); r=[x for x in r if x.get("draft") is False and x.get("prerelease") is False and x.get("published_at") and re.fullmatch(r"v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)",x.get("tag_name",""))]; r.sort(key=lambda x:tuple(map(int,x["tag_name"].lstrip("v").split(".")))); print(json.dumps(r[-1]) if r else "")'
 elif [[ "$2" == ".tag_name" ]]; then python -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
 fi
 """,
@@ -53,18 +57,19 @@ echo "git $*" >> "{log_file}"
 case "$*" in
   *"diff --quiet"*) [[ "{str(dirty).lower()}" != true ]] ;;
   *"ls-files --others"*) echo -n ;;
-  *"rev-parse"*) echo commit123 ;;
+  *"rev-parse"*) [[ "$*" == *"HEAD"* ]] && echo oldcommit || echo commit123 ;;
   *"fetch"*) exit 0 ;;
-  *"checkout"*) exit 0 ;;
+  *"checkout"*) echo "checkout $*" >> "{log_file}"; exit 0 ;;
   *) exit 0 ;;
 esac
 ''',
         "docker": f'''#!/bin/bash
 echo "APP_VERSION=$APP_VERSION docker $*" >> "{log_file}"
 case "$*" in
+  *"ps --status running"*) [[ "{container}" == running ]] && echo app ;;
   *"image inspect"*) exit 0 ;;
   *"build"*) [[ "{failure}" != build ]] ;;
-  *"up"*) [[ "{failure}" != start ]] ;;
+  *"up"*) [[ "{failure}" != start && "{failure}" != build ]] ;;
   *) exit 0 ;;
 esac
 ''',
@@ -86,6 +91,7 @@ esac
         "HEALTH_URL": "http://localhost/health",
         "HEALTH_ATTEMPTS": "2",
         "HEALTH_INTERVAL": "0",
+        "RECOVERY_ATTEMPTS": "1",
     }
     try:
         result = subprocess.run(
@@ -141,7 +147,9 @@ def test_unchanged_release_skips_build(tmp_path):
         tmp_path, releases=releases(stable("v1.0.0")), deployed="1.0.0 commit123"
     )
     assert result.returncode == 0
-    assert not log.exists()
+    assert "ps --status running" in log.read_text()
+    assert "build --pull app" not in log.read_text()
+    assert "--force-recreate" not in log.read_text()
 
 
 def test_prerelease_excluded(tmp_path):
@@ -154,7 +162,9 @@ def test_prerelease_excluded(tmp_path):
     )
     assert result.returncode == 0
     assert "Release 1.0.0 already deployed" in result.stdout
-    assert not log.exists()
+    assert "ps --status running" in log.read_text()
+    assert "build --pull app" not in log.read_text()
+    assert "--force-recreate" not in log.read_text()
 
 
 def test_downgrade_is_refused(tmp_path):
@@ -192,9 +202,9 @@ def test_build_failure_does_not_record_candidate(tmp_path):
     )
     assert result.returncode != 0
     assert state.read_text() == "1.0.0 old\n"
-    assert "Previous release" in result.stdout
-    assert "up -d --no-build --force-recreate app" in log.read_text()
-    assert "APP_VERSION=1.0.0 docker compose" in log.read_text()
+    assert "running application was left untouched" in result.stderr
+    assert "up -d --no-build --force-recreate app" not in log.read_text()
+    assert "APP_VERSION=1.0.0 docker compose" not in log.read_text()
 
 
 def test_health_failure_rolls_back(tmp_path):
@@ -215,7 +225,7 @@ def test_initial_failure_stops_candidate_without_state(tmp_path):
     )
     assert result.returncode != 0
     assert not state.exists()
-    assert " down" in log.read_text()
+    assert " down" not in log.read_text()
 
 
 def test_failed_release_is_not_retried_each_poll(tmp_path):
@@ -247,6 +257,82 @@ def test_failed_rollback_is_reported_and_release_remains_unrecorded(tmp_path):
     assert "manual recovery is required" in result.stdout
     assert state.read_text() == "1.0.0 old\n"
     assert (state.parent / "failed-release").exists()
+
+
+def test_multi_digit_semver_and_out_of_order_publication(tmp_path):
+    result, state, log = run_deployer(
+        tmp_path,
+        releases=releases(
+            stable("v1.12.0", "2026-11-01T00:00:00Z"),
+            stable("v1.9.99", "2026-11-30T00:00:00Z"),
+            stable("v10.0.2", "2026-10-01T00:00:00Z"),
+        ),
+        deployed="9.9.9 old",
+    )
+    assert result.returncode == 0, result.stderr
+    assert state.read_text().startswith("10.0.2 ")
+    assert "APP_VERSION=10.0.2 docker compose" in log.read_text()
+
+
+def test_missing_container_recovers_from_existing_image(tmp_path):
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v1.0.0")),
+        deployed="1.0.0 commit123",
+        container="missing",
+        recover_health=True,
+    )
+    assert result.returncode == 0, result.stderr
+    commands = log.read_text()
+    assert "image inspect holiday-characters:1.0.0" in commands
+    assert "up -d --no-build --force-recreate app" in commands
+    assert "build --pull app" not in commands
+
+
+def test_stopped_container_recovers_and_healthy_unchanged_is_not_restarted(tmp_path):
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v1.0.0")),
+        deployed="1.0.0 commit123",
+        container="stopped",
+        recover_health=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().count("up -d --no-build --force-recreate app") == 1
+
+
+def test_unhealthy_container_recovery_is_bounded(tmp_path):
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v1.0.0")),
+        deployed="1.0.0 commit123",
+        failure="health",
+    )
+    assert result.returncode != 0
+    commands = log.read_text().splitlines()
+    assert sum("up -d --no-build --force-recreate app" in x for x in commands) == 1
+
+
+@__import__("pytest").mark.parametrize("command", ["/quit", "/exit"])
+def test_console_quit_and_exit(tmp_path, monkeypatch, capsys, command):
+    from holiday_characters import console
+
+    class Character:
+        name = "Santa"
+
+    class Session:
+        def __init__(self, *_):
+            pass
+
+    monkeypatch.setattr(console, "load_character", lambda _: Character())
+    monkeypatch.setattr(console, "OllamaClient", lambda *args: object())
+    monkeypatch.setattr(console, "Conversation", Session)
+    monkeypatch.setattr("builtins.input", lambda _: command)
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["console", "characters/santa"])
+    console.main()
+    assert "/quit or /exit" in capsys.readouterr().out
 
 
 def test_initial_deployment_preserves_existing_production_env(tmp_path):

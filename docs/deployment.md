@@ -2,7 +2,7 @@
 
 ## Architecture
 
-GitHub is the source of truth. A systemd timer runs an installed, application-specific poller every five minutes on Pileated. It selects the latest published stable semantic-version release from the public Releases API, fetches the tag and builds the image locally. Pull request merges do not deploy. No registry, webhook, or deployment runner is involved. The poller lives under `/usr/local/lib/holiday-characters`, outside the mutable checkout, and records the successful release and commit under `/var/lib/holiday-characters-deploy`.
+GitHub is the source of truth. A systemd timer runs an installed, application-specific poller every five minutes on Pileated. It selects the highest published stable semantic version from the public Releases API, regardless of publication order, fetches the tag and builds the image locally. Drafts and prereleases are excluded, and the poller refuses downgrades. Pull request merges do not deploy. No registry, webhook, or deployment runner is involved. The poller lives under `/usr/local/lib/holiday-characters`, outside the mutable checkout, and records the successful release and commit under `/var/lib/holiday-characters-deploy`.
 
 The production Compose file joins the existing external `inference` network and a private application network. The service uses `http://ollama:11434`, binds `127.0.0.1:8085`, and mounts persistent data at `/app/data`. Its HTTP health check establishes only that the application endpoint responds. It does not establish successful Ollama inference; test inference separately during production validation.
 
@@ -58,6 +58,8 @@ Disable polling while leaving the running application untouched:
 sudo systemctl disable --now holiday-characters-deploy.timer
 ```
 
+For an intentional administrative shutdown, disable the timer first, then stop the application. Otherwise, the next poll detects the stopped service and attempts to recover the recorded release.
+
 Manual invocation is also available with `sudo systemctl start holiday-characters-deploy.service`. The unit runs as `john`; the lock also protects manual runs outside systemd. Membership in Docker's group grants broad host privileges, including the ability to mount and modify host files. Restrict access to the deployment account and protect its credentials and SSH session.
 
 ## Status and logs
@@ -74,7 +76,9 @@ For production smoke testing, check HTTP health, inspect container logs, then se
 
 ## Rollback and recovery
 
-The poller records a release only after the candidate responds to the bounded HTTP health check. Before replacing a working release it verifies that the recorded previous image exists. On failure, it restores the previous checkout and recreates the service from that version-specific image. The production environment file and bind-mounted application data remain in place. A failed first deployment is taken down and leaves no deployed-version record. A failed candidate is recorded separately in `failed-release`; the poller skips that same release on later timer runs, so it does not repeatedly interrupt the running app. A newer stable release is still considered. To deliberately retry a failed release after investigation, remove `/var/lib/holiday-characters-deploy/failed-release` and manually invoke the service. If automatic recovery cannot restore health, inspect the journal and container logs, then manually select a known-good release and image:
+The poller records a release only after the candidate responds to the bounded HTTP health check. Candidate checkout and image build finish before application replacement begins; build failures restore the previous source checkout and leave the running container untouched. Before replacing a working release it verifies that the recorded previous image exists. Once replacement begins, failure restores the previous checkout and recreates the service from that version-specific image. The production environment file and bind-mounted application data remain in place. A failed first deployment is taken down and leaves no deployed-version record. A failed candidate is recorded separately in `failed-release`; the poller skips that same release on later timer runs, so it does not repeatedly interrupt the running app. A newer stable release is still considered. To deliberately retry a failed release after investigation, remove `/var/lib/holiday-characters-deploy/failed-release` and manually invoke the service.
+
+When the selected release matches the recorded release, the poller checks both that the app container is running and that HTTP health responds. A healthy app is left alone. If it is missing or stopped, the poller starts it from its existing versioned image without rebuilding. An unhealthy app gets at most one recreation per timer invocation followed by a bounded health check; it is not continuously recreated during that invocation. Further timer polls can make another bounded attempt. To avoid repeated attempts during diagnosis or planned maintenance, disable the timer first. If automatic recovery cannot restore health, inspect the journal and container logs, then manually select a known-good release and image:
 
 ```sh
 cd /srv/apps/holiday-characters
@@ -87,7 +91,16 @@ After validating recovery, update `deployed-release` to `<known-good-version> <k
 
 ## Updating installed tooling
 
-Review changes on Loon, merge through the normal PR process, then copy the reviewed poller and unit files to their root-owned installation paths on Pileated. Run `systemctl daemon-reload` after unit changes. The installed script is independent of the source checkout, so a release checkout cannot replace it. Tooling updates do not themselves deploy an application release.
+Review changes on Loon and merge through the normal PR process. Repository configuration and deployment tooling installed on Pileated are separate: updating `compose.pileated.yaml` in Git does not update the installed poller, and a source release cannot replace the root-owned poller. After a reviewed poller or unit change, copy the poller and unit files to their root-owned installation paths on Pileated and run `systemctl daemon-reload` after unit changes. Tooling updates do not themselves deploy an application release.
+
+### Safe upgrade from v0.1.0 to v0.1.1
+
+1. On Loon, review and validate the v0.1.1 changes and merge the PR without deploying from this workstation.
+2. On Pileated, disable the deployment timer, then install the reviewed v0.1.1 poller and production Compose file. Keep `/srv/apps/holiday-characters/.env.pileated`, `/srv/data/holiday-characters`, and `/var/lib/holiday-characters-deploy` intact. Run `systemctl daemon-reload` if unit files changed.
+3. Start `holiday-characters-deploy.service` manually and inspect its journal. It will select the highest stable version and deploy v0.1.1 if published; this repository change does not publish that release.
+4. Verify the recorded release, running container, HTTP health, logs, and a real Santa inference. Re-enable the timer only after validation.
+
+The v0.1.1 Compose `restart: unless-stopped` policy takes effect when the app container is next created or recreated. Administrative stop commands require the timer disabled first, or polling will recover the app.
 
 ## Data and backups
 

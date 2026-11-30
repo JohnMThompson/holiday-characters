@@ -21,13 +21,13 @@ def main():
         float(os.getenv("OLLAMA_TIMEOUT", "120")),
     )
     session = Conversation(character, client)
-    print(f"Chat with {character.name}. Type /quit to exit.")
+    print(f"Chat with {character.name}. Type /quit or /exit to exit.")
     while True:
         try:
             message = input("You: ").strip()
         except (EOFError, KeyboardInterrupt):
             break
-        if message == "/quit":
+        if message in {"/quit", "/exit"}:
             break
         if not message:
             continue
