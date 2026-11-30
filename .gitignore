@@ -1,6 +1,9 @@
 .env
 .env.*
 !.env.example
+!.env.pileated.example
+deployed-release
+failed-release
 .venv/
 __pycache__/
 *.py[cod]

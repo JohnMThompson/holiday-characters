@@ -6,4 +6,4 @@
 - Next: SMS/MMS provider registration, authenticated webhook, allowlist and opt-out.
 - Next: seasonal scheduling, photo library, backups and monitoring.
 
-Release automation follows the first working local milestone. No deployment on every commit.
+Pileated release polling and local release-image deployment are implemented as reviewed tooling. Only published stable semantic-version releases deploy; no deployment on every commit.
