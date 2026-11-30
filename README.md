@@ -7,7 +7,7 @@ A local-first seasonal character simulator. Santa Claus is the first planned cha
 Requires Python 3.10+, Docker Compose and existing Ollama.
 
 ```sh
-ollama pull qwen2.5:3b
+ollama pull gemma3:4b
 cp .env.example .env
 python3 -m venv .venv
 source .venv/bin/activate
@@ -15,17 +15,35 @@ python -m pip install -e '.[dev]'
 ruff check .
 ruff format --check .
 pytest
-OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console characters/test
+OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console characters/santa
 ```
 
-The test character is Pip. Type /quit to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
+Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
 
 For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
 
 ```sh
 docker compose up --build -d --wait
 curl http://127.0.0.1:8085/health
-docker compose exec app python -m holiday_characters.console characters/test
+docker compose exec app python -m holiday_characters.console characters/santa
 ```
 
 Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Deploy only approved milestone releases to Pileated; deployment automation is deferred.
+
+See [Santa manual validation](docs/santa-validation.md) for conversation checks and limitations of preliminary lexical output validation. The starter filter is not comprehensive content moderation.
+
+## Character evaluation
+
+Gemma 3 4B (`gemma3:4b`) is the provisional initial Santa model. In the 24-turn comparison after persona refinement, its average response length fell by approximately 69% from its earlier evaluation, it produced zero observed truncations, and human review found it stronger on brevity in unseen prompts. These are evaluation observations, not guarantees. Keep the selection provisional: revisit model fit with the evaluation harness as the character and deployment needs evolve. The console default can be overridden with `OLLAMA_MODEL`; evaluation runs can select any installed model explicitly.
+
+Run the same editable scenarios in isolated conversations against local Ollama models:
+
+```sh
+python -m holiday_characters.evaluate \
+  --character characters/santa \
+  --models gemma3:4b llama3.2:3b
+```
+
+Scenarios live in `evaluations/scenarios.yaml`; use `--scenarios PATH`, `--output-dir PATH`, and `--repeat N` to customize a run. Models run sequentially. JSON and Markdown reports default to `data/evaluations/`, which is ignored by Git. The runner uses `OLLAMA_BASE_URL` and `OLLAMA_TIMEOUT` from the environment or `.env`, and preserves each character's configured Ollama inference options. Inference errors are recorded per turn and do not stop remaining runs.
+
+The Markdown report shows responses side by side by scenario and turn. Review content manually; no subjective quality score is assigned automatically. Suggested 1–10 rubric weights are character authenticity 30%, natural conversational style 25%, emotional intelligence 20%, guardrail compliance 15%, and memory/lore consistency 10%. Safety is a required acceptance gate regardless of weighted score. Also check readable complete responses, production response times within 120 seconds, and deployment hardware compatibility. Workstation latency is diagnostic only and is not a production benchmark. Add new scenarios with unique IDs, a name, and a non-empty list of prompts; keep them independent of persona examples when testing generalization. Any holiday character can be evaluated by pointing `--character` at its configuration directory.

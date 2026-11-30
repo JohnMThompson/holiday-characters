@@ -8,6 +8,8 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 data/
+evaluation-reports/
+evaluations/output/
 *.db
 *.sqlite*
 *.log

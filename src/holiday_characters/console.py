@@ -17,7 +17,7 @@ def main():
     character = load_character(args.character)
     client = OllamaClient(
         os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-        os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+        os.getenv("OLLAMA_MODEL", "gemma3:4b"),
         float(os.getenv("OLLAMA_TIMEOUT", "120")),
     )
     session = Conversation(character, client)
