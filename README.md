@@ -28,7 +28,7 @@ curl http://127.0.0.1:8085/health
 docker compose exec app python -m holiday_characters.console characters/santa
 ```
 
-Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Deploy only approved milestone releases to Pileated; deployment automation is deferred.
+Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Pileated polls published stable GitHub releases; merges alone do not deploy. See [Pileated deployment](docs/deployment.md) for installation, recovery, and production validation. HTTP health checks do not verify Ollama inference; test inference separately.
 
 See [Santa manual validation](docs/santa-validation.md) for conversation checks and limitations of preliminary lexical output validation. The starter filter is not comprehensive content moderation.
 

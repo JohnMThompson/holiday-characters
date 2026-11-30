@@ -1,0 +1,16 @@
+[Unit]
+Description=Poll and deploy published Holiday Characters releases
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=john
+Group=john
+Environment=APP_DIR=/srv/apps/holiday-characters
+Environment=DATA_DIR=/srv/data/holiday-characters
+Environment=STATE_DIR=/var/lib/holiday-characters-deploy
+Environment=LOCK_FILE=/run/lock/holiday-characters-deploy.lock
+Environment=GITHUB_REPOSITORY=JohnMThompson/holiday-characters
+ExecStart=/usr/local/lib/holiday-characters/deploy-release.sh
+TimeoutStartSec=15min

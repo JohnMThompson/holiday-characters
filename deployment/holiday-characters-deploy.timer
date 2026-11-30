@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Holiday Characters releases every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=holiday-characters-deploy.service
+
+[Install]
+WantedBy=timers.target
