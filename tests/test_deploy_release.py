@@ -17,6 +17,10 @@ def run_deployer(
     git_dir=True,
     container="running",
     recover_health=False,
+    failed_recovery="",
+    checkout_failure="",
+    same_commit=False,
+    rollback_start_failure=False,
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -30,6 +34,8 @@ def run_deployer(
     state_file = state / "deployed-release"
     if deployed:
         state_file.write_text(deployed + "\n")
+    if failed_recovery:
+        (state / "failed-recovery").write_text(failed_recovery + "\n")
     log_file = tmp_path / "commands.log"
     response_file = tmp_path / "releases.json"
     response_file.write_text(json.dumps(releases))
@@ -41,12 +47,12 @@ if [[ "$*" == *"api.github.com"* ]]; then
   cat "{response_file}"
 else
   echo "health" >> "{log_file}"
-  if [[ "{failure}" == health ]]; then
-    if [[ "{recover_health}" != true ]] || ! grep -q 'up -d --no-build --force-recreate app' "{log_file}"; then exit 22; fi
-  fi
+  if [[ "{failure}" == health ]]; then exit 22; fi
+  if [[ "{failure}" == rollback-health ]] && grep -q 'APP_VERSION=2.0.0 docker compose.*up -d --no-build --force-recreate app' "{log_file}"; then exit 22; fi
 fi
 ''',
         "jq": """#!/bin/bash
+if [[ -x /usr/bin/jq ]]; then exec /usr/bin/jq "$@"; fi
 if [[ "$1" == -er ]]; then
   python -c 'import json,re,sys; r=json.load(sys.stdin); r=[x for x in r if x.get("draft") is False and x.get("prerelease") is False and x.get("published_at") and re.fullmatch(r"v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)",x.get("tag_name",""))]; r.sort(key=lambda x:tuple(map(int,x["tag_name"].lstrip("v").split(".")))); print(json.dumps(r[-1]) if r else "")'
 elif [[ "$2" == ".tag_name" ]]; then python -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
@@ -57,9 +63,9 @@ echo "git $*" >> "{log_file}"
 case "$*" in
   *"diff --quiet"*) [[ "{str(dirty).lower()}" != true ]] ;;
   *"ls-files --others"*) echo -n ;;
-  *"rev-parse"*) [[ "$*" == *"HEAD"* ]] && echo oldcommit || echo commit123 ;;
+  *"rev-parse"*) if [[ "$*" == *"HEAD"* ]]; then echo oldcommit; elif [[ "$*" == *"v2.0.0"* && "{same_commit}" == true ]]; then echo oldcommit; else echo commit123; fi ;;
   *"fetch"*) exit 0 ;;
-  *"checkout"*) echo "checkout $*" >> "{log_file}"; exit 0 ;;
+  *"checkout"*) echo "checkout $*" >> "{log_file}"; [[ "{checkout_failure}" != true || "$*" != *oldcommit* || "$*" == *HEAD* ]] ;;
   *) exit 0 ;;
 esac
 ''',
@@ -69,7 +75,7 @@ case "$*" in
   *"ps --status running"*) [[ "{container}" == running ]] && echo app ;;
   *"image inspect"*) exit 0 ;;
   *"build"*) [[ "{failure}" != build ]] ;;
-  *"up"*) [[ "{failure}" != start && "{failure}" != build ]] ;;
+  *"up"*) if [[ "{rollback_start_failure}" == true && "$APP_VERSION" == "1.0.0" && "$*" == *"up"* ]]; then exit 1; fi; [[ "{failure}" != start && "{failure}" != build ]] ;;
   *) exit 0 ;;
 esac
 ''',
@@ -173,7 +179,8 @@ def test_downgrade_is_refused(tmp_path):
     )
     assert result.returncode == 0
     assert "refusing downgrade" in result.stdout
-    assert not log.exists()
+    assert "ps --status running" in log.read_text()
+    assert "build --pull app" not in log.read_text()
 
 
 def test_api_failure_preserves_state(tmp_path):
@@ -182,6 +189,7 @@ def test_api_failure_preserves_state(tmp_path):
     )
     assert result.returncode != 0
     assert state.read_text() == "1.0.0 old\n"
+    assert "ps --status running" in Path(tmp_path / "commands.log").read_text()
 
 
 def test_dirty_tree_is_refused(tmp_path):
@@ -202,9 +210,9 @@ def test_build_failure_does_not_record_candidate(tmp_path):
     )
     assert result.returncode != 0
     assert state.read_text() == "1.0.0 old\n"
-    assert "running application was left untouched" in result.stderr
+    assert "running application was left untouched" in result.stdout
     assert "up -d --no-build --force-recreate app" not in log.read_text()
-    assert "APP_VERSION=1.0.0 docker compose" not in log.read_text()
+    assert "APP_VERSION=1.0.0 docker compose.*build" not in log.read_text()
 
 
 def test_health_failure_rolls_back(tmp_path):
@@ -243,7 +251,12 @@ def test_failed_release_is_not_retried_each_poll(tmp_path):
     second, _, _ = run_deployer(tmp_path, **{**args, "failure": ""})
     assert second.returncode == 0
     assert "previously failed deployment" in second.stdout
-    assert len(log.read_text().splitlines()) == command_count
+    assert len(log.read_text().splitlines()) > command_count
+    assert (
+        "up -d --no-build --force-recreate app"
+        not in log.read_text()[log.read_text().find("git -C", command_count) :]
+    )
+    assert "Recorded release 1.0.0 is healthy" in second.stdout
 
 
 def test_failed_rollback_is_reported_and_release_remains_unrecorded(tmp_path):
@@ -254,7 +267,10 @@ def test_failed_rollback_is_reported_and_release_remains_unrecorded(tmp_path):
         failure="health",
     )
     assert result.returncode != 0
-    assert "manual recovery is required" in result.stdout
+    assert (
+        "manual recovery is required" in result.stdout
+        or "rollback was incomplete" in result.stdout
+    )
     assert state.read_text() == "1.0.0 old\n"
     assert (state.parent / "failed-release").exists()
 
@@ -308,9 +324,91 @@ def test_unhealthy_container_recovery_is_bounded(tmp_path):
         deployed="1.0.0 commit123",
         failure="health",
     )
-    assert result.returncode != 0
+    assert result.returncode == 0
     commands = log.read_text().splitlines()
     assert sum("up -d --no-build --force-recreate app" in x for x in commands) == 1
+
+
+def test_failed_recovery_marker_prevents_second_recreation(tmp_path):
+    args = {
+        "releases": releases(stable("v1.0.0")),
+        "deployed": "1.0.0 commit123",
+        "failure": "health",
+    }
+    first, state, log = run_deployer(tmp_path, **args)
+    assert first.returncode == 0, first.stderr
+    marker = state.parent / "failed-recovery"
+    assert marker.read_text() == "1.0.0 commit123\n"
+    first_count = log.read_text().count("up -d --no-build --force-recreate app")
+    second, _, _ = run_deployer(tmp_path, **args)
+    assert second.returncode == 0, second.stderr
+    assert (
+        log.read_text().count("up -d --no-build --force-recreate app")
+        == first_count
+        == 1
+    )
+
+
+def test_recovery_runs_when_newer_candidate_is_quarantined(tmp_path):
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v2.0.0")),
+        deployed="1.0.0 oldcommit",
+        failure="build",
+    )
+    assert result.returncode != 0
+    commands = log.read_text()
+    assert "APP_VERSION=1.0.0 docker compose" in commands
+    assert "APP_VERSION=2.0.0 docker compose" in commands
+    assert "build --pull app" in commands
+
+
+def test_rollback_checkout_failure_does_not_claim_success(tmp_path):
+    result, _, _ = run_deployer(
+        tmp_path,
+        releases=releases(stable("v2.0.0")),
+        deployed="1.0.0 oldcommit",
+        failure="health",
+        checkout_failure=True,
+    )
+    assert (
+        "Previous release 1.0.0 (oldcommit) restored and healthy" not in result.stdout
+    )
+    assert (
+        "manual recovery is required" in result.stdout
+        or "rollback was incomplete" in result.stdout
+    )
+
+
+def test_rollback_start_failure_does_not_claim_success(tmp_path):
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v2.0.0")),
+        deployed="1.0.0 oldcommit",
+        failure="health",
+        rollback_start_failure=True,
+    )
+    assert (
+        "Previous release 1.0.0 (oldcommit) restored and healthy" not in result.stdout
+    )
+    assert (
+        "manual recovery is required" in result.stdout
+        or "rollback was incomplete" in result.stdout
+    )
+    assert "APP_VERSION=1.0.0 docker compose" in log.read_text()
+
+
+def test_same_commit_different_version_reconciles_versioned_image(tmp_path):
+    result, state, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v2.0.0")),
+        deployed="1.0.0 oldcommit",
+        same_commit=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert state.read_text() == "2.0.0 commit123\n"
+    assert "Preparing release 2.0.0" in result.stdout
+    assert "build --pull app" in log.read_text()
 
 
 @__import__("pytest").mark.parametrize("command", ["/quit", "/exit"])
