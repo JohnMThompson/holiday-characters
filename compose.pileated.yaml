@@ -1,5 +1,6 @@
 services:
   app:
+    restart: unless-stopped
     image: holiday-characters:${APP_VERSION:?set APP_VERSION}
     build:
       context: .

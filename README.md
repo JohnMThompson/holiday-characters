@@ -18,7 +18,7 @@ pytest
 OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console characters/santa
 ```
 
-Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
+Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` or `/exit` to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
 
 For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
 
