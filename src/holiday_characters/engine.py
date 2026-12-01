@@ -18,6 +18,7 @@ class Character:
     guardrails: str = ""
     fallback: str = "Goodness gracious! Let's keep our conversation kind and cheerful."
     options: dict = field(default_factory=dict)
+    character_id: str = ""
 
 
 def _read_optional(directory: Path, filename: str) -> str:
@@ -39,6 +40,7 @@ def load_character(directory: Path) -> Character:
             "Goodness gracious! Let's keep our conversation kind and cheerful.",
         ),
         options=config.get("options", {}),
+        character_id=config.get("id", directory.name),
     )
 
 
@@ -74,10 +76,23 @@ def build_system_prompt(character: Character) -> str:
 
 
 class Conversation:
-    def __init__(self, character: Character, inference: Inference):
+    def __init__(
+        self, character: Character, inference: Inference, store=None, user_id=None
+    ):
         self.character = character
         self.inference = inference
-        self.history: list[dict[str, str]] = []
+        self.store = store
+        self.user_id = user_id
+        self.conversation_id = None
+        if store is not None:
+            if not user_id:
+                raise ValueError("Persistent conversations require a user identifier")
+            store.initialize()
+            self.conversation_id, self.history = store.open_conversation(
+                user_id, character.character_id
+            )
+        else:
+            self.history = []
         self.last_telemetry: dict = {}
 
     def reply(self, message: str) -> str:
@@ -89,7 +104,8 @@ class Conversation:
         turn_started = perf_counter()
         system = build_system_prompt(self.character)
         user = {"role": "user", "content": message.strip()}
-        messages = [{"role": "system", "content": system}, *self.history, user]
+        recent_history = self.history[-12:]
+        messages = [{"role": "system", "content": system}, *recent_history, user]
         attempts = []
         lexical_failures = 0
 
@@ -123,7 +139,7 @@ class Conversation:
             )
             retry_messages = [
                 {"role": "system", "content": retry_system},
-                *self.history,
+                *recent_history,
                 user,
             ]
             answer = infer(retry_messages)
@@ -132,11 +148,27 @@ class Conversation:
         fallback_used = not is_valid_response(answer)
         if not is_valid_response(answer):
             answer = self.character.fallback
-        self.history = [
-            *self.history,
-            user,
-            {"role": "assistant", "content": answer},
-        ][-12:]
+        updated_history = (
+            [
+                *self.history,
+                user,
+                {"role": "assistant", "content": answer},
+            ][-12:]
+            if self.store is None
+            else [
+                *self.history,
+                user,
+                {"role": "assistant", "content": answer},
+            ]
+        )
+        if self.store is not None:
+            self.store.append_turn(
+                self.conversation_id,
+                len(self.history),
+                user["content"],
+                answer,
+            )
+        self.history = updated_history
         duration = perf_counter() - turn_started
         self.last_telemetry = {
             "turn_duration_seconds": duration,
