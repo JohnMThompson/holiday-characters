@@ -21,11 +21,13 @@ def run_deployer(
     checkout_failure="",
     same_commit=False,
     rollback_start_failure=False,
+    show_failure=False,
+    real_git=False,
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     app = tmp_path / "app"
-    if git_dir:
+    if git_dir and not real_git:
         (app / ".git").mkdir(parents=True, exist_ok=True)
     if not (app / ".env.pileated").exists():
         (app / ".env.pileated").write_text("OLLAMA_MODEL=gemma3:4b\n")
@@ -47,7 +49,7 @@ if [[ "$*" == *"api.github.com"* ]]; then
   cat "{response_file}"
 else
   echo "health" >> "{log_file}"
-  if [[ "{failure}" == health ]]; then exit 22; fi
+  if [[ "{failure}" == health || "{failure}" == extraction-health ]]; then exit 22; fi
   if [[ "{failure}" == rollback-health ]] && grep -q 'APP_VERSION=2.0.0 docker compose.*up -d --no-build --force-recreate app' "{log_file}"; then exit 22; fi
 fi
 ''',
@@ -59,11 +61,13 @@ elif [[ "$2" == ".tag_name" ]]; then python -c 'import json,sys; print(json.load
 fi
 """,
         "git": f'''#!/bin/bash
+if [[ "{real_git}" == True ]]; then exec /usr/bin/git "$@"; fi
 echo "git $*" >> "{log_file}"
 case "$*" in
   *"diff --quiet"*) [[ "{str(dirty).lower()}" != true ]] ;;
   *"ls-files --others"*) echo -n ;;
   *"rev-parse"*) if [[ "$*" == *"HEAD"* ]]; then echo oldcommit; elif [[ "$*" == *"v2.0.0"* && "{same_commit}" == true ]]; then echo oldcommit; else echo commit123; fi ;;
+  *"show"*) echo "show-failure={show_failure}" >> "{log_file}"; if [[ "{show_failure}" == true ]]; then printf ''; exit 0; fi; echo 'services: {{}}'; exit 0 ;;
   *"fetch"*) exit 0 ;;
   *"checkout"*) echo "checkout $*" >> "{log_file}"; [[ "{checkout_failure}" != true || "$*" != *oldcommit* || "$*" == *HEAD* ]] ;;
   *) exit 0 ;;
@@ -409,6 +413,95 @@ def test_same_commit_different_version_reconciles_versioned_image(tmp_path):
     assert state.read_text() == "2.0.0 commit123\n"
     assert "Preparing release 2.0.0" in result.stdout
     assert "build --pull app" in log.read_text()
+
+
+def test_recovery_compose_extraction_failure_fails_closed(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(app)], check=True)
+    subprocess.run(
+        ["git", "-C", str(app), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(app), "config", "user.name", "Test"], check=True)
+    (app / "tracked.txt").write_text("no compose file\n")
+    (app / ".env.pileated").write_text("OLLAMA_MODEL=test\n")
+    subprocess.run(
+        ["git", "-C", str(app), "add", "tracked.txt", ".env.pileated"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(app), "commit", "--quiet", "-m", "missing compose"],
+        check=True,
+    )
+    commit = subprocess.check_output(
+        ["git", "-C", str(app), "rev-parse", "HEAD"], text=True
+    ).strip()
+    result, _, log = run_deployer(
+        tmp_path,
+        releases=releases(stable("v2.0.0")),
+        deployed=f"1.0.0 {commit}",
+        real_git=True,
+        git_dir=False,
+    )
+    assert result.returncode != 0
+    assert "Could not extract nonempty" in result.stderr
+    assert not log.exists() or "docker" not in log.read_text()
+    assert not list((tmp_path / "state").glob("recovery-compose.*"))
+
+
+def test_successive_real_git_polls_leave_checkout_clean(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(app)], check=True)
+    subprocess.run(
+        ["git", "-C", str(app), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(app), "config", "user.name", "Test"], check=True)
+    (app / "compose.pileated.yaml").write_text("services: {}\n")
+    (app / "tracked.txt").write_text("tracked\n")
+    (app / ".env.pileated").write_text("OLLAMA_MODEL=test\n")
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(app),
+            "add",
+            "compose.pileated.yaml",
+            "tracked.txt",
+            ".env.pileated",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(app), "commit", "--quiet", "-m", "fixture"], check=True
+    )
+    commit = subprocess.check_output(
+        ["git", "-C", str(app), "rev-parse", "HEAD"], text=True
+    ).strip()
+    # Existing release tag lets the poller prepare its candidate without network access.
+    subprocess.run(["git", "-C", str(app), "tag", "v1.0.0"], check=True)
+    args = {
+        "releases": releases(stable("v1.0.0")),
+        "deployed": f"1.0.0 {commit}",
+        "real_git": True,
+        "git_dir": False,
+    }
+    first, _, _ = run_deployer(tmp_path, **args)
+    assert first.returncode == 0, first.stderr
+    assert (
+        subprocess.check_output(
+            ["git", "-C", str(app), "status", "--porcelain"], text=True
+        )
+        == ""
+    )
+    second, _, _ = run_deployer(tmp_path, **args)
+    assert second.returncode == 0, second.stderr
+    assert (
+        subprocess.check_output(
+            ["git", "-C", str(app), "status", "--porcelain"], text=True
+        )
+        == ""
+    )
+    assert not list((tmp_path / "state").glob("recovery-compose.*"))
 
 
 @__import__("pytest").mark.parametrize("command", ["/quit", "/exit"])

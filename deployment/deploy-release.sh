@@ -10,6 +10,7 @@ REPOSITORY="${GITHUB_REPOSITORY:-JohnMThompson/holiday-characters}"
 API_URL="https://api.github.com/repos/${REPOSITORY}/releases?per_page=100"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8085/health}"
 COMPOSE_FILE="compose.pileated.yaml"
+recovery_compose=""
 mkdir -p "$STATE_DIR" "$(dirname "$LOCK_FILE")"
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -19,6 +20,8 @@ fi
 
 log() { printf '%s %s\n' "$(date -Is)" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
+cleanup() { [[ -z "$recovery_compose" ]] || rm -f "$recovery_compose"; }
+trap cleanup EXIT
 version_file="$STATE_DIR/deployed-release"
 failed_file="$STATE_DIR/failed-release"
 failed_recovery_file="$STATE_DIR/failed-recovery"
@@ -42,7 +45,7 @@ else
   git -C "$APP_DIR" init --quiet || die "Unable to initialize source checkout"
   git -C "$APP_DIR" remote add origin "https://github.com/${REPOSITORY}.git" || die "Unable to configure source repository"
 fi
-compose=(docker compose -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
+compose=(docker compose --project-directory "$APP_DIR" -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
 
 healthcheck() {
   local attempts="${1:-${HEALTH_ATTEMPTS:-30}}" i
@@ -62,11 +65,11 @@ container_running() {
 if [[ -n "$previous_version" ]]; then
   export APP_VERSION="$previous_version"
   recovery_key="$previous_version $previous_commit"
-  git -C "$APP_DIR" fetch --quiet --no-tags origin "refs/tags/v${previous_version}:refs/tags/v${previous_version}" 2>/dev/null || true
-  recovery_compose="$APP_DIR/.deployment-recovery-$previous_version-$previous_commit"
-  if [[ ! -f "$recovery_compose" ]]; then git -C "$APP_DIR" show "${previous_commit}:${COMPOSE_FILE}" > "$recovery_compose" 2>/dev/null || true; fi
-  if [[ -f "$recovery_compose" ]]; then compose=(docker compose -p holiday-characters -f "$recovery_compose" --env-file "$APP_DIR/.env.pileated"); fi
-  if [[ ! -f "$recovery_compose" ]]; then compose=(docker compose -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated"); fi
+  recovery_compose=$(mktemp "$STATE_DIR/recovery-compose.XXXXXX") || die "Could not create temporary recovery Compose file"
+  if ! git -C "$APP_DIR" show "${previous_commit}:${COMPOSE_FILE}" > "$recovery_compose" 2>/dev/null || [[ ! -s "$recovery_compose" ]]; then
+    die "Could not extract nonempty $COMPOSE_FILE from recorded commit $previous_commit; refusing recovery"
+  fi
+  compose=(docker compose --project-directory "$APP_DIR" -p holiday-characters -f "$recovery_compose" --env-file "$APP_DIR/.env.pileated")
   export APP_VERSION="$previous_version"
   if [[ -f "$failed_recovery_file" ]] && [[ "$(cat "$failed_recovery_file")" != "$recovery_key" ]]; then
     rm -f "$failed_recovery_file" || die "Could not clear stale failed-recovery marker"
@@ -97,7 +100,7 @@ if [[ -n "$previous_version" ]]; then
 fi
 
 # Candidate commands use the checked out candidate's own Compose configuration.
-compose=(docker compose -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
+compose=(docker compose --project-directory "$APP_DIR" -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
 response=$(curl --fail --silent --show-error --location --max-time 20 \
   -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$API_URL") || die "GitHub Releases API request failed"
 release=$(jq -er '[.[] | select(.draft == false and .prerelease == false and (.published_at | type == "string") and (.tag_name | test("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))] | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | last // empty' <<<"$response") || true
@@ -123,12 +126,15 @@ if ! git -C "$APP_DIR" checkout --quiet --detach "$commit"; then
   die "Unable to check out release commit"
 fi
 export APP_VERSION="$version"
-compose=(docker compose -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
+compose=(docker compose --project-directory "$APP_DIR" -p holiday-characters -f "$APP_DIR/$COMPOSE_FILE" --env-file "$APP_DIR/.env.pileated")
 mkdir -p "$DATA_DIR"
 old_image=""
 if [[ -n "$previous_version" ]]; then
   old_image="holiday-characters:$previous_version"
-  docker image inspect "$old_image" >/dev/null 2>&1 || die "Recorded previous image $old_image is missing; refusing to replace the working release"
+  if ! docker image inspect "$old_image" >/dev/null 2>&1; then
+    if [[ -n "$original_commit" ]]; then git -C "$APP_DIR" checkout --quiet --detach "$original_commit" || log "Original source checkout could not be restored."; fi
+    die "Recorded previous image $old_image is missing; refusing to replace the working release"
+  fi
 fi
 if ! APP_VERSION="$version" "${compose[@]}" build --pull app; then
   if [[ -n "$original_commit" ]]; then git -C "$APP_DIR" checkout --quiet --detach "$original_commit" || log "Original source checkout could not be restored."; fi
