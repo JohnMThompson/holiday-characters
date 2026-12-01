@@ -7,12 +7,16 @@ from dotenv import load_dotenv
 
 from holiday_characters.engine import Conversation, load_character
 from holiday_characters.ollama import OllamaClient
+from holiday_characters.storage import ConversationStore, StorageError
 
 
 def main():
     load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("character", type=Path)
+    parser.add_argument(
+        "--user", help="Stable local user identifier for persistent history"
+    )
     args = parser.parse_args()
     character = load_character(args.character)
     client = OllamaClient(
@@ -20,8 +24,25 @@ def main():
         os.getenv("OLLAMA_MODEL", "gemma3:4b"),
         float(os.getenv("OLLAMA_TIMEOUT", "120")),
     )
-    session = Conversation(character, client)
-    print(f"Chat with {character.name}. Type /quit or /exit to exit.")
+    try:
+        store = None
+        if args.user:
+            store = ConversationStore(
+                os.getenv(
+                    "DATABASE_PATH",
+                    str(Path.home() / ".holiday-characters" / "characters.db"),
+                )
+            )
+        session = (
+            Conversation(character, client, store=store, user_id=args.user)
+            if args.user
+            else Conversation(character, client)
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Could not open conversation database: {type(error).__name__}: {error}")
+        return 2
+    mode = "persistent" if args.user else "ephemeral"
+    print(f"Chat with {character.name} ({mode}). Type /quit or /exit to exit.")
     while True:
         try:
             message = input("You: ").strip()
@@ -33,6 +54,8 @@ def main():
             continue
         try:
             print(f"{character.name}: {session.reply(message)}")
+        except StorageError as error:
+            print(f"Conversation database error: {error}")
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             print("Inference failed. Check Ollama connectivity and model availability.")
 

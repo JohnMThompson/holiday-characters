@@ -16,9 +16,11 @@ ruff check .
 ruff format --check .
 pytest
 OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console characters/santa
+# Persistent local conversation (choose a stable local identity)
+python -m holiday_characters.console characters/santa --user test-user
 ```
 
-Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` or `/exit` to exit. History is session-local and limited to six recent exchanges. No messages are persisted.
+Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` or `/exit` to exit. Without `--user`, history is ephemeral and session-local. With `--user`, the console restores the full SQLite conversation for that user and character; inference receives only the latest 12 messages. `DATABASE_PATH` selects the SQLite file, defaulting locally to `~/.holiday-characters/characters.db` (the container example uses `/app/data/characters.db`). The local user selector is trusted and is not authentication. See [conversation memory design](docs/memory.md) for schema and limitations.
 
 For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
 
