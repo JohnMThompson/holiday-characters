@@ -35,7 +35,7 @@ def test_fresh_database_and_idempotent_initialization(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert {
             r[0]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -66,9 +66,11 @@ def test_complete_storage_bounded_inference_history(store):
     session = conversation(store)
     for i in range(8):
         session.reply(f"turn {i}")
-    assert len(session.history) == 16
-    assert len(session.inference.calls[-1]) == 14  # system + 12 recent + current user
-    assert len(conversation(store).history) == 16
+    assert len(session.history) == 12
+    assert (
+        len(session.inference.calls[-2]) == 14
+    )  # conversation system + 12 recent + current user
+    assert len(conversation(store).history) == 12
 
 
 def test_inference_failure_does_not_persist_partial_turn(store):

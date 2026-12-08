@@ -20,9 +20,11 @@ OLLAMA_BASE_URL=http://127.0.0.1:11434 python -m holiday_characters.console char
 python -m holiday_characters.console characters/santa --user test-user
 ```
 
-Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` or `/exit` to exit. Without `--user`, history is ephemeral and session-local. With `--user`, the console restores the full SQLite conversation for that user and character; inference receives only the latest 12 messages. `DATABASE_PATH` selects the SQLite file, defaulting locally to `~/.holiday-characters/characters.db` (the container example uses `/app/data/characters.db`). The local user selector is trusted and is not authentication. See [conversation memory design](docs/memory.md) for schema and limitations.
+Santa is the first complete character. Pip remains available as the legacy loader test: `python -m holiday_characters.console characters/test`. Type `/quit` or `/exit` to exit. Without `--user`, history is ephemeral and session-local, and persistent Christmas list management is unavailable. With `--user`, Santa's list mutations use deterministic intent parsing and explicit confirmation; pending confirmations persist for 24 hours by default (`PENDING_OPERATION_TTL_HOURS`). Inference receives only the latest 12 messages. `DATABASE_PATH` selects the SQLite file, defaulting locally to `~/.holiday-characters/characters.db` (the container example uses `/app/data/characters.db`). The local user selector is trusted and is not authentication. See [conversation memory design](docs/memory.md) for schema and limitations.
 
-For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
+For memory schema, extraction, grounding, and Christmas list behavior, see [selective memory](docs/memory.md). On native Loon runs, set `OLLAMA_BASE_URL=http://127.0.0.1:11434` if needed. For Docker, first review [Linux Ollama networking](docs/ollama-networking.md), especially when upgrading an existing network.
+
+Run the deterministic Christmas list release acceptance evaluator with `python -m holiday_characters.behavioral_evaluate`. Historical extraction and proposal evaluators are experimental and do not represent current release acceptance.
 
 ```sh
 docker compose up --build -d --wait

@@ -1,10 +1,19 @@
-"""SQLite persistence for complete, isolated user-character conversations."""
+"""SQLite persistence for conversations and grounded long-term memories."""
 
 import sqlite3
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 4
+MEMORY_CATEGORIES = {
+    "preference",
+    "favorite",
+    "personal_detail",
+    "tradition",
+    "important_event",
+    "holiday_wish",
+}
 
 
 class StorageError(RuntimeError):
@@ -12,114 +21,717 @@ class StorageError(RuntimeError):
 
 
 class ConversationStore:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, clock=None):
         self.path = str(path)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
         if self.path != ":memory:":
             Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
 
     def connect(self):
-        connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    @staticmethod
+    def _schema_v1(connection):
+        connection.execute(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, created_at TEXT NOT NULL)"
+        )
+        connection.execute("""CREATE TABLE conversations (
+            id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+            character_id TEXT NOT NULL CHECK(length(trim(character_id)) > 0),
+            created_at TEXT NOT NULL, next_sequence INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(user_id, character_id))""")
+        connection.execute("""CREATE TABLE messages (
+            id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+            sequence INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+            content TEXT NOT NULL, created_at TEXT NOT NULL,
+            UNIQUE(conversation_id, sequence), UNIQUE(id, conversation_id))""")
+        connection.execute("PRAGMA user_version = 1")
+
+    @staticmethod
+    def _schema_v2(connection):
+        connection.execute("""CREATE TABLE memories (
+            id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            category TEXT NOT NULL CHECK(category IN ('preference','favorite','personal_detail','tradition','important_event','holiday_wish')),
+            key TEXT NOT NULL CHECK(length(key) BETWEEN 1 AND 80),
+            value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 500),
+            source_message_id INTEGER NOT NULL,
+            holiday TEXT,
+            season_year INTEGER CHECK(season_year IS NULL OR season_year BETWEEN 1900 AND 2200),
+            event_date TEXT,
+            status TEXT NOT NULL CHECK(status IN ('active','inactive')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(source_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            CHECK(event_date IS NULL OR (length(event_date)=10 AND date(event_date) IS NOT NULL)),
+            CHECK(category = 'holiday_wish' OR (holiday IS NULL AND season_year IS NULL)))""")
+        connection.execute("""CREATE UNIQUE INDEX memories_logical_unique ON memories
+            (conversation_id, category, key, COALESCE(holiday,''), COALESCE(season_year,-1))""")
+        connection.execute(
+            "CREATE INDEX memories_active_lookup ON memories(conversation_id, status, category, holiday, season_year)"
+        )
+        connection.execute("PRAGMA user_version = 2")
+
+    @staticmethod
+    def _schema_v3(connection):
+        connection.execute("""CREATE TABLE pending_operations (
+            id TEXT PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            operation_type TEXT NOT NULL CHECK(operation_type IN ('add','remove')),
+            proposed_item TEXT NOT NULL CHECK(length(trim(proposed_item)) BETWEEN 1 AND 100),
+            memory_id INTEGER REFERENCES memories(id),
+            holiday TEXT NOT NULL CHECK(lower(holiday)='christmas'),
+            season_year INTEGER NOT NULL CHECK(season_year BETWEEN 1900 AND 2200),
+            source_message_id INTEGER NOT NULL,
+            confirmation_message_id INTEGER,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','completed','declined','cancelled','expired','superseded')),
+            FOREIGN KEY(source_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            FOREIGN KEY(confirmation_message_id, conversation_id) REFERENCES messages(id, conversation_id))""")
+        connection.execute(
+            "CREATE UNIQUE INDEX one_active_pending_per_conversation ON pending_operations(conversation_id) WHERE status='active'"
+        )
+        connection.execute(
+            "CREATE INDEX pending_expiration ON pending_operations(status, expires_at)"
+        )
+        connection.execute("PRAGMA user_version = 3")
+
+    @staticmethod
+    def _schema_v4(connection):
+        """Rebuild memory tables to add authorization and same-conversation target FKs."""
+        connection.execute("DROP INDEX IF EXISTS memories_logical_unique")
+        connection.execute("DROP INDEX IF EXISTS memories_active_lookup")
+        connection.execute("DROP INDEX IF EXISTS one_active_pending_per_conversation")
+        connection.execute("DROP INDEX IF EXISTS pending_expiration")
+        connection.execute("""CREATE TABLE memories_v4 (
+            id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            category TEXT NOT NULL CHECK(category IN ('preference','favorite','personal_detail','tradition','important_event','holiday_wish')),
+            key TEXT NOT NULL CHECK(length(key) BETWEEN 1 AND 80),
+            value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 500),
+            source_message_id INTEGER NOT NULL,
+            deactivated_by_message_id INTEGER,
+            holiday TEXT,
+            season_year INTEGER CHECK(season_year IS NULL OR season_year BETWEEN 1900 AND 2200),
+            event_date TEXT,
+            status TEXT NOT NULL CHECK(status IN ('active','inactive')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(source_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            FOREIGN KEY(deactivated_by_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            UNIQUE(id, conversation_id),
+            CHECK(deactivated_by_message_id IS NULL OR status='inactive'),
+            CHECK(event_date IS NULL OR (length(event_date)=10 AND date(event_date) IS NOT NULL)),
+            CHECK(category='holiday_wish' OR (holiday IS NULL AND season_year IS NULL)))""")
+        connection.execute("""INSERT INTO memories_v4
+            (id,conversation_id,category,key,value,source_message_id,deactivated_by_message_id,holiday,season_year,event_date,status,created_at,updated_at)
+            SELECT id,conversation_id,category,key,value,source_message_id,NULL,holiday,season_year,event_date,status,created_at,updated_at FROM memories""")
+        connection.execute("""CREATE TABLE pending_operations_v4 (
+            id TEXT PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            operation_type TEXT NOT NULL CHECK(operation_type IN ('add','remove')),
+            proposed_item TEXT NOT NULL CHECK(length(trim(proposed_item)) BETWEEN 1 AND 100),
+            memory_id INTEGER,
+            holiday TEXT NOT NULL CHECK(lower(holiday)='christmas'),
+            season_year INTEGER NOT NULL CHECK(season_year BETWEEN 1900 AND 2200),
+            source_message_id INTEGER NOT NULL,
+            confirmation_message_id INTEGER,
+            current_prompt_message_id INTEGER NOT NULL,
+            authorization_message_id INTEGER,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','completed','declined','cancelled','expired','superseded')),
+            FOREIGN KEY(memory_id, conversation_id) REFERENCES memories_v4(id, conversation_id),
+            FOREIGN KEY(source_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            FOREIGN KEY(confirmation_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            FOREIGN KEY(current_prompt_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            FOREIGN KEY(authorization_message_id, conversation_id) REFERENCES messages(id, conversation_id),
+            CHECK((operation_type='remove' AND memory_id IS NOT NULL) OR (operation_type='add' AND memory_id IS NULL)),
+            CHECK(authorization_message_id IS NULL OR status='completed'))""")
+        connection.execute("""INSERT INTO pending_operations_v4
+            (id,conversation_id,operation_type,proposed_item,memory_id,holiday,season_year,source_message_id,confirmation_message_id,current_prompt_message_id,authorization_message_id,created_at,expires_at,status)
+            SELECT id,conversation_id,operation_type,proposed_item,memory_id,holiday,season_year,source_message_id,confirmation_message_id,confirmation_message_id,NULL,created_at,expires_at,status FROM pending_operations""")
+        connection.execute("DROP TABLE pending_operations")
+        connection.execute("DROP TABLE memories")
+        connection.execute("ALTER TABLE memories_v4 RENAME TO memories")
+        connection.execute(
+            "ALTER TABLE pending_operations_v4 RENAME TO pending_operations"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX memories_logical_unique ON memories (conversation_id, category, key, COALESCE(holiday,''), COALESCE(season_year,-1))"
+        )
+        connection.execute(
+            "CREATE INDEX memories_active_lookup ON memories(conversation_id,status,category,holiday,season_year)"
+        )
+        connection.execute(
+            "CREATE UNIQUE INDEX one_active_pending_per_conversation ON pending_operations(conversation_id) WHERE status='active'"
+        )
+        connection.execute(
+            "CREATE INDEX pending_expiration ON pending_operations(status,expires_at)"
+        )
+        connection.execute("""CREATE TRIGGER pending_authorization_role_insert BEFORE INSERT ON pending_operations
+            WHEN NEW.authorization_message_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM messages WHERE id=NEW.authorization_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'authorization must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER pending_prompt_role_insert BEFORE INSERT ON pending_operations
+            WHEN NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.confirmation_message_id AND conversation_id=NEW.conversation_id AND role='assistant')
+              OR NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.current_prompt_message_id AND conversation_id=NEW.conversation_id AND role='assistant')
+            BEGIN SELECT RAISE(ABORT,'confirmation prompts must reference assistant messages in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER pending_prompt_role_update BEFORE UPDATE OF confirmation_message_id,current_prompt_message_id ON pending_operations
+            WHEN NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.confirmation_message_id AND conversation_id=NEW.conversation_id AND role='assistant')
+              OR NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.current_prompt_message_id AND conversation_id=NEW.conversation_id AND role='assistant')
+            BEGIN SELECT RAISE(ABORT,'confirmation prompts must reference assistant messages in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER pending_source_role_insert BEFORE INSERT ON pending_operations
+            WHEN NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.source_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'operation source must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER pending_completed_insert_requires_authorization BEFORE INSERT ON pending_operations
+            WHEN NEW.status='completed' AND NEW.authorization_message_id IS NULL
+            BEGIN SELECT RAISE(ABORT,'completed operation requires authorization provenance'); END""")
+        connection.execute("""CREATE TRIGGER memory_source_role_insert BEFORE INSERT ON memories
+            WHEN NOT EXISTS (SELECT 1 FROM messages WHERE id=NEW.source_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'memory source must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER pending_authorization_role_update BEFORE UPDATE OF authorization_message_id,status ON pending_operations
+            WHEN NEW.authorization_message_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM messages WHERE id=NEW.authorization_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'authorization must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER memory_deactivation_role_insert BEFORE INSERT ON memories
+            WHEN NEW.deactivated_by_message_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM messages WHERE id=NEW.deactivated_by_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'deactivation must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER memory_deactivation_role_update BEFORE UPDATE OF deactivated_by_message_id,status ON memories
+            WHEN NEW.deactivated_by_message_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM messages WHERE id=NEW.deactivated_by_message_id AND conversation_id=NEW.conversation_id AND role='user')
+            BEGIN SELECT RAISE(ABORT,'deactivation must reference a user message in the same conversation'); END""")
+        connection.execute("""CREATE TRIGGER completed_operation_requires_authorization BEFORE UPDATE OF status ON pending_operations
+            WHEN OLD.status='active' AND NEW.status='completed' AND NEW.authorization_message_id IS NULL
+            BEGIN SELECT RAISE(ABORT,'completed operation requires authorization provenance'); END""")
+        connection.execute("PRAGMA user_version = 4")
+
     def initialize(self):
+        # Individual DDL statements remain inside BEGIN IMMEDIATE; executescript commits implicitly.
         with self.connect() as connection:
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"Database schema version {version} is newer than supported version {SCHEMA_VERSION}"
-                )
-            if version < 1:
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    connection.executescript(
-                        """
-                        CREATE TABLE users (
-                            id TEXT PRIMARY KEY,
-                            created_at TEXT NOT NULL
-                        );
-                        CREATE TABLE conversations (
-                            id INTEGER PRIMARY KEY,
-                            user_id TEXT NOT NULL REFERENCES users(id),
-                            character_id TEXT NOT NULL,
-                            created_at TEXT NOT NULL,
-                            next_sequence INTEGER NOT NULL DEFAULT 0,
-                            UNIQUE(user_id, character_id)
-                        );
-                        CREATE TABLE messages (
-                            id INTEGER PRIMARY KEY,
-                            conversation_id INTEGER NOT NULL REFERENCES conversations(id),
-                            sequence INTEGER NOT NULL,
-                            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
-                            content TEXT NOT NULL,
-                            created_at TEXT NOT NULL,
-                            UNIQUE(conversation_id, sequence)
-                        );
-                        PRAGMA user_version = 1;
-                        """
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Database schema version {version} is newer than supported version {SCHEMA_VERSION}"
                     )
-                    connection.commit()
-                except Exception:
-                    connection.rollback()
-                    raise
+                if version < 1:
+                    self._schema_v1(connection)
+                    version = 1
+                if version < 2:
+                    self._schema_v2(connection)
+                    version = 2
+                if version < 3:
+                    self._schema_v3(connection)
+                    version = 3
+                if version < 4:
+                    self._schema_v4(connection)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
 
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat()
 
+    def _timestamp(self):
+        return self.clock().astimezone(timezone.utc).isoformat()
+
     def open_conversation(
         self, user_id: str, character_id: str
     ) -> tuple[int, list[dict[str, str]]]:
+        if not isinstance(character_id, str) or not character_id.strip():
+            raise ValueError(
+                "Persistent conversations require a non-empty character identifier"
+            )
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("Persistent conversations require a user identifier")
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                now = self._now()
                 connection.execute(
                     "INSERT INTO users(id, created_at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING",
-                    (user_id, self._now()),
+                    (user_id, now),
                 )
                 connection.execute(
                     "INSERT INTO conversations(user_id, character_id, created_at) VALUES(?, ?, ?) ON CONFLICT(user_id, character_id) DO NOTHING",
-                    (user_id, character_id, self._now()),
+                    (user_id, character_id.strip(), now),
                 )
                 row = connection.execute(
-                    "SELECT id, next_sequence FROM conversations WHERE user_id = ? AND character_id = ?",
-                    (user_id, character_id),
+                    "SELECT id, next_sequence FROM conversations WHERE user_id=? AND character_id=?",
+                    (user_id, character_id.strip()),
                 ).fetchone()
                 messages = connection.execute(
-                    "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY sequence",
+                    "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT 12",
                     (row["id"],),
                 ).fetchall()
                 connection.commit()
             except Exception:
                 connection.rollback()
                 raise
-        return row["id"], [
-            {"role": r["role"], "content": r["content"]} for r in messages
-        ]
+        return row["id"], list(
+            reversed([{"role": r["role"], "content": r["content"]} for r in messages])
+        )
+
+    def next_sequence(self, conversation_id: int) -> int:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT next_sequence FROM conversations WHERE id=?", (conversation_id,)
+            ).fetchone()
+        return row[0]
+
+    def active_memories(self, conversation_id: int, limit: int = 30) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT category,key,value,holiday,season_year,event_date,status FROM memories WHERE conversation_id=? AND status='active' ORDER BY updated_at DESC LIMIT ?",
+                (conversation_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def history_context(
+        self, conversation_id: int, limit: int = 20
+    ) -> list[dict[str, str]]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT role,content FROM messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT ?",
+                (conversation_id, limit),
+            ).fetchall()
+        return list(
+            reversed([{"role": r["role"], "content": r["content"]} for r in rows])
+        )
+
+    def christmas_wishes(self, conversation_id: int, season_year: int) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT key,value,holiday,season_year FROM memories WHERE conversation_id=? AND category='holiday_wish' AND status='active' AND lower(holiday)='christmas' AND season_year=? ORDER BY id",
+                (conversation_id, season_year),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def active_pending(self, conversation_id: int):
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM pending_operations WHERE conversation_id=? AND status='active'",
+                (conversation_id,),
+            ).fetchone()
+        if row and row["expires_at"] <= self._timestamp():
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE pending_operations SET status='expired' WHERE id=? AND status='active'",
+                    (row["id"],),
+                )
+            return None
+        return dict(row) if row else None
+
+    def propose(
+        self,
+        conversation_id,
+        expected_count,
+        user_text,
+        question,
+        operation_type,
+        item,
+        season_year,
+        memory_id=None,
+        ttl_hours=24,
+    ):
+        now = self.clock().astimezone(timezone.utc)
+        op_id = str(uuid.uuid4())
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                active = connection.execute(
+                    "SELECT id FROM pending_operations WHERE conversation_id=? AND status='active'",
+                    (conversation_id,),
+                ).fetchone()
+                if active:
+                    raise StorageError("A pending operation already exists")
+                user_id = self._insert_message(
+                    connection, conversation_id, expected_count, "user", user_text
+                )
+                confirmation_id = self._insert_message(
+                    connection,
+                    conversation_id,
+                    expected_count + 1,
+                    "assistant",
+                    question,
+                )
+                connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                connection.execute(
+                    "INSERT INTO pending_operations(id,conversation_id,operation_type,proposed_item,memory_id,holiday,season_year,source_message_id,confirmation_message_id,current_prompt_message_id,authorization_message_id,created_at,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        op_id,
+                        conversation_id,
+                        operation_type,
+                        item,
+                        memory_id,
+                        "christmas",
+                        season_year,
+                        user_id,
+                        confirmation_id,
+                        confirmation_id,
+                        None,
+                        now.isoformat(),
+                        (now + timedelta(hours=ttl_hours)).isoformat(),
+                        "active",
+                    ),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return op_id
+
+    def supersede_pending(
+        self,
+        conversation_id,
+        expected_count,
+        pending_id,
+        user_text,
+        question,
+        item,
+        season_year,
+        ttl_hours=24,
+        memory_id=None,
+    ):
+        """Atomically record a correction, supersede its proposal, and create a new one."""
+        now = self.clock().astimezone(timezone.utc)
+        op_id = str(uuid.uuid4())
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                old = connection.execute(
+                    "SELECT * FROM pending_operations WHERE id=? AND conversation_id=? AND status='active'",
+                    (pending_id, conversation_id),
+                ).fetchone()
+                if (
+                    not old
+                    or old["expires_at"] <= now.isoformat()
+                    or old["season_year"] != season_year
+                ):
+                    raise StorageError(
+                        "Pending operation is no longer active for this season"
+                    )
+                if not self._is_current_confirmation(
+                    connection, conversation_id, old["current_prompt_message_id"]
+                ):
+                    raise StorageError(
+                        "Pending confirmation is no longer the latest assistant question"
+                    )
+                changed = connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                if changed.rowcount != 1:
+                    raise StorageError(
+                        "Conversation changed in another session; reopen it to load the latest history"
+                    )
+                source_id = self._insert_message(
+                    connection, conversation_id, expected_count, "user", user_text
+                )
+                confirmation_id = self._insert_message(
+                    connection,
+                    conversation_id,
+                    expected_count + 1,
+                    "assistant",
+                    question,
+                )
+                connection.execute(
+                    "UPDATE pending_operations SET status='superseded' WHERE id=? AND status='active'",
+                    (pending_id,),
+                )
+                connection.execute(
+                    "INSERT INTO pending_operations(id,conversation_id,operation_type,proposed_item,memory_id,holiday,season_year,source_message_id,confirmation_message_id,current_prompt_message_id,authorization_message_id,created_at,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        op_id,
+                        conversation_id,
+                        old["operation_type"],
+                        item,
+                        old["memory_id"] if memory_id is None else memory_id,
+                        "christmas",
+                        season_year,
+                        source_id,
+                        confirmation_id,
+                        confirmation_id,
+                        None,
+                        now.isoformat(),
+                        (now + timedelta(hours=ttl_hours)).isoformat(),
+                        "active",
+                    ),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return op_id
+
+    def clarify_pending(
+        self, conversation_id, expected_count, pending_id, user_text, question
+    ):
+        """Persist a clarification while preserving the same pending operation and expiry."""
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                pending = connection.execute(
+                    "SELECT id, expires_at, status, current_prompt_message_id FROM pending_operations WHERE id=? AND conversation_id=?",
+                    (pending_id, conversation_id),
+                ).fetchone()
+                if (
+                    not pending
+                    or pending["status"] != "active"
+                    or pending["expires_at"] <= self._timestamp()
+                ):
+                    raise StorageError("Pending operation is no longer active")
+                if not self._is_current_confirmation(
+                    connection, conversation_id, pending["current_prompt_message_id"]
+                ):
+                    raise StorageError(
+                        "Pending confirmation is no longer the latest assistant question"
+                    )
+                changed = connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                if changed.rowcount != 1:
+                    raise StorageError(
+                        "Conversation changed in another session; reopen it to load the latest history"
+                    )
+                self._insert_message(
+                    connection, conversation_id, expected_count, "user", user_text
+                )
+                confirmation_id = self._insert_message(
+                    connection,
+                    conversation_id,
+                    expected_count + 1,
+                    "assistant",
+                    question,
+                )
+                connection.execute(
+                    "UPDATE pending_operations SET current_prompt_message_id=? WHERE id=?",
+                    (confirmation_id, pending_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+    def cancel_pending(self, pending_id, conversation_id, status="cancelled"):
+        if status not in {"cancelled", "expired"}:
+            raise ValueError("Invalid pending operation status")
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE pending_operations SET status=? WHERE id=? AND conversation_id=? AND status='active'",
+                (status, pending_id, conversation_id),
+            )
+
+    @staticmethod
+    def _insert_message(connection, conversation_id, sequence, role, content):
+        cursor = connection.execute(
+            "INSERT INTO messages(conversation_id,sequence,role,content,created_at) VALUES(?,?,?,?,?)",
+            (conversation_id, sequence, role, content, ConversationStore._now()),
+        )
+        return cursor.lastrowid
+
+    @staticmethod
+    def _is_current_confirmation(connection, conversation_id, confirmation_message_id):
+        latest = connection.execute(
+            "SELECT id, role FROM messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1",
+            (conversation_id,),
+        ).fetchone()
+        return bool(
+            latest
+            and latest["role"] == "assistant"
+            and latest["id"] == confirmation_message_id
+        )
+
+    def resolve_pending(
+        self,
+        conversation_id,
+        expected_count,
+        pending_id,
+        user_text,
+        assistant_text,
+        outcome,
+        current_season=None,
+    ):
+        """Persist response and, on success, mutation in one serialized transaction."""
+        now = self.clock().astimezone(timezone.utc)
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                pending = connection.execute(
+                    "SELECT * FROM pending_operations WHERE id=? AND conversation_id=? AND status='active'",
+                    (pending_id, conversation_id),
+                ).fetchone()
+                if (
+                    not pending
+                    or pending["expires_at"] <= now.isoformat()
+                    or (
+                        current_season is not None
+                        and pending["season_year"] != current_season
+                    )
+                ):
+                    if pending:
+                        connection.execute(
+                            "UPDATE pending_operations SET status='expired' WHERE id=?",
+                            (pending_id,),
+                        )
+                    raise StorageError("Pending operation is no longer active")
+                if not self._is_current_confirmation(
+                    connection, conversation_id, pending["current_prompt_message_id"]
+                ):
+                    raise StorageError(
+                        "Pending confirmation is no longer the latest assistant question"
+                    )
+                update = connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                if update.rowcount != 1:
+                    raise StorageError(
+                        "Conversation changed in another session; reopen it to load the latest history"
+                    )
+                source_id = self._insert_message(
+                    connection, conversation_id, expected_count, "user", user_text
+                )
+                self._insert_message(
+                    connection,
+                    conversation_id,
+                    expected_count + 1,
+                    "assistant",
+                    assistant_text,
+                )
+                status = outcome
+                if outcome == "completed":
+                    if pending["season_year"] != current_season:
+                        raise StorageError(
+                            "Pending operation belongs to a different Christmas season"
+                        )
+                    if pending["operation_type"] == "add":
+                        key = pending["proposed_item"].casefold()
+                        connection.execute(
+                            "INSERT INTO memories(conversation_id,category,key,value,source_message_id,holiday,season_year,status,created_at,updated_at) VALUES(?,'holiday_wish',?,?,?,'christmas',?,'active',?,?) ON CONFLICT DO UPDATE SET status='active', source_message_id=excluded.source_message_id, deactivated_by_message_id=NULL, updated_at=excluded.updated_at",
+                            (
+                                conversation_id,
+                                key,
+                                pending["proposed_item"],
+                                pending["source_message_id"],
+                                pending["season_year"],
+                                now.isoformat(),
+                                now.isoformat(),
+                            ),
+                        )
+                    else:
+                        changed = connection.execute(
+                            "UPDATE memories SET status='inactive',deactivated_by_message_id=?,updated_at=? WHERE id=? AND conversation_id=? AND status='active'",
+                            (
+                                source_id,
+                                now.isoformat(),
+                                pending["memory_id"],
+                                conversation_id,
+                            ),
+                        ).rowcount
+                        if changed != 1:
+                            raise StorageError("Removal target is no longer active")
+                elif outcome == "corrected":
+                    connection.execute(
+                        "UPDATE pending_operations SET status='superseded' WHERE id=?",
+                        (pending_id,),
+                    )
+                    raise StorageError("Correction requires a new proposal transaction")
+                connection.execute(
+                    "UPDATE pending_operations SET status=?, authorization_message_id=? WHERE id=? AND status='active'",
+                    (status, source_id if status == "completed" else None, pending_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
 
     def append_turn(
-        self, conversation_id: int, expected_count: int, user_text: str, answer: str
+        self,
+        conversation_id: int,
+        expected_count: int,
+        user_text: str,
+        answer: str,
+        operations: list[dict] | None = None,
     ):
         now = self._now()
+        operations = operations or []
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 cursor = connection.execute(
-                    "UPDATE conversations SET next_sequence = next_sequence + 2 WHERE id = ? AND next_sequence = ?",
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
                     (conversation_id, expected_count),
                 )
                 if cursor.rowcount != 1:
                     raise StorageError(
                         "Conversation changed in another session; reopen it to load the latest history"
                     )
-                connection.executemany(
-                    "INSERT INTO messages(conversation_id, sequence, role, content, created_at) VALUES(?, ?, ?, ?, ?)",
-                    [
-                        (conversation_id, expected_count, "user", user_text, now),
-                        (conversation_id, expected_count + 1, "assistant", answer, now),
-                    ],
+                user_cursor = connection.execute(
+                    "INSERT INTO messages(conversation_id,sequence,role,content,created_at) VALUES(?,?, 'user',?,?)",
+                    (conversation_id, expected_count, user_text, now),
                 )
+                connection.execute(
+                    "INSERT INTO messages(conversation_id,sequence,role,content,created_at) VALUES(?,?, 'assistant',?,?)",
+                    (conversation_id, expected_count + 1, answer, now),
+                )
+                source_id = user_cursor.lastrowid
+                for operation in operations:
+                    if operation.get("action") not in {"upsert", "remove"}:
+                        raise StorageError("Invalid memory operation")
+                    if operation.get("category") not in MEMORY_CATEGORIES:
+                        raise StorageError("Invalid memory category")
+                    if (
+                        not isinstance(operation.get("key"), str)
+                        or not operation["key"].strip()
+                    ):
+                        raise StorageError("Invalid memory key")
+                    if operation["action"] == "upsert" and not isinstance(
+                        operation.get("value"), str
+                    ):
+                        raise StorageError("Invalid memory value")
+                    common = (
+                        conversation_id,
+                        operation["category"],
+                        operation["key"],
+                        operation.get("holiday"),
+                        operation.get("season_year"),
+                    )
+                    if operation["action"] == "remove":
+                        connection.execute(
+                            "UPDATE memories SET status='inactive', deactivated_by_message_id=?, updated_at=? WHERE conversation_id=? AND category=? AND key=? AND COALESCE(holiday,'')=COALESCE(?,'') AND COALESCE(season_year,-1)=COALESCE(?,-1) AND status='active'",
+                            (source_id, now, *common),
+                        )
+                    else:
+                        connection.execute(
+                            """INSERT INTO memories(conversation_id,category,key,value,source_message_id,holiday,season_year,event_date,status,created_at,updated_at)
+                            VALUES(?,?,?,?,?,?,?,?, 'active',?,?) ON CONFLICT DO UPDATE SET value=excluded.value,source_message_id=excluded.source_message_id,event_date=excluded.event_date,status='active',deactivated_by_message_id=NULL,updated_at=excluded.updated_at""",
+                            (
+                                conversation_id,
+                                operation["category"],
+                                operation["key"],
+                                operation["value"],
+                                source_id,
+                                operation.get("holiday"),
+                                operation.get("season_year"),
+                                operation.get("event_date"),
+                                now,
+                                now,
+                            ),
+                        )
                 connection.commit()
             except Exception:
                 connection.rollback()
