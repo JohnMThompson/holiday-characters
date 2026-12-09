@@ -6,6 +6,7 @@ import httpx
 from dotenv import load_dotenv
 
 from holiday_characters.engine import Conversation, load_character
+from holiday_characters.episodic import enabled, shared_worker
 from holiday_characters.ollama import OllamaClient
 from holiday_characters.storage import ConversationStore, StorageError
 
@@ -49,21 +50,30 @@ def main():
         return 2
     mode = "persistent" if args.user else "ephemeral"
     print(f"Chat with {character.name} ({mode}). Type /quit or /exit to exit.")
-    while True:
-        try:
-            message = input("You: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            break
-        if message in {"/quit", "/exit"}:
-            break
-        if not message:
-            continue
-        try:
-            print(f"{character.name}: {session.reply(message)}")
-        except StorageError as error:
-            print(f"Conversation database error: {error}")
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            print("Inference failed. Check Ollama connectivity and model availability.")
+    worker = shared_worker(store, client) if store is not None and enabled() else None
+    if worker:
+        worker.start()
+    try:
+        while True:
+            try:
+                message = input("You: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if message in {"/quit", "/exit"}:
+                break
+            if not message:
+                continue
+            try:
+                print(f"{character.name}: {session.reply(message)}")
+            except StorageError as error:
+                print(f"Conversation database error: {error}")
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                print(
+                    "Inference failed. Check Ollama connectivity and model availability."
+                )
+    finally:
+        if worker:
+            worker.stop()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ _LIST_REFERENCE = re.compile(
 _LIST_ACTION = re.compile(
     r"\b(?:add(?:ed)?|put|place(?:d)?|remov(?:e|ed)|tak(?:e|en)|took|"
     r"cross(?:ed)?\s+off|sav(?:e|ed)|stor(?:e|ed)|updat(?:e|ed)|"
-    r"chang(?:e|ed)|delet(?:e|ed)|contain(?:s|ed)?|includ(?:e|es|ed))\b",
+    r"chang(?:e|ed)|delet(?:e|ed)|contain(?:s|ed)?|includ(?:e|es|ed)|addition)\b",
     re.IGNORECASE,
 )
 _PERSISTENT_CLAIM = re.compile(
