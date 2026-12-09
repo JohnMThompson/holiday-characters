@@ -1,9 +1,17 @@
 # Roadmap
 
-- v0.1.0: foundation, console conversation engine, Santa persona, reusable character evaluation harness, and local quality/performance tests.
-- Santa MVP: provisionally select `gemma3:4b` as the initial model. In a 24-turn persona-refined workstation comparison, Gemma's average response length was approximately 69% lower than its earlier evaluation, with zero observed truncations and stronger brevity on unseen prompts. Revisit with the evaluation harness; these observations do not establish production latency or hardware compatibility.
-- Next: SQLite memory and canonical world events.
-- Next: SMS/MMS provider registration, authenticated webhook, allowlist and opt-out.
-- Next: seasonal scheduling, photo library, backups and monitoring.
+Released milestones:
 
-Pileated release polling and local release-image deployment are implemented as reviewed tooling. Only published stable semantic-version releases deploy; no deployment on every commit.
+- **v0.1.0 — Foundation and Santa persona.** Establish the character engine, console, Santa persona and initial evaluation tools.
+- **v0.1.1 — Deployment reliability.** Add the production release poller, recovery behavior and deployment documentation.
+- **v0.2.0 — Persistent memory.** Add private conversation memory, SQLite schema v5 and administrative database tools.
+- **v0.3.0 — The North Pole.** Establish the authoritative World Guidebook and deterministic seasonal temporal awareness.
+
+Planned milestones (scope and implementation may change):
+
+- **v0.4.0 — SMS integration.**
+- **v0.5.0 — Multimedia.**
+- **v0.6.0 — Proactive messaging.**
+- **v1.0.0 — Initial complete private-use experience.**
+
+These future milestones describe direction, not committed functionality. In particular, planned proactive messaging is not part of v0.3.0. The current active communication season is informational and does not initiate messages. Persistent shared North Pole world events, improved conversational grounding/fallback wording, and consistent calendar/Christmas-list clock sources remain deferred; see issues [#17](https://github.com/JohnMThompson/holiday-characters/issues/17), [#8](https://github.com/JohnMThompson/holiday-characters/issues/8), and [#20](https://github.com/JohnMThompson/holiday-characters/issues/20), respectively.
