@@ -163,6 +163,8 @@ Christmas Eve is an exception to Santa's ordinary daily routine.
 
 For consistency, the North Pole follows Central Time.
 
+The application supplies Santa with temporary calendar context on each conversational turn, derived from the current Central Time clock and the annual calendar above. Implementation defaults divide the day into morning (06:00–12:00), afternoon (12:00–17:00), evening (17:00–22:00) and overnight (22:00–06:00). These are contextual suggestions, not confirmed activities or rigid schedules. Christmas Eve replaces the ordinary activity suggestion with final preparations and does not specify a sleigh departure time. Temporal context is separate from permanent canon and each user's private memories. The active communication season is informational; incoming conversations remain available year-round.
+
 ## 6. World consistency rules
 
 The North Pole is a shared fictional world. Its established places, inhabitants, relationships and traditions remain consistent across conversations and users.

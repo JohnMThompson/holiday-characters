@@ -1,12 +1,13 @@
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from time import perf_counter
 from typing import Protocol
 
 import yaml
 
+from holiday_characters.calendar import CENTRAL, temporal_context
 from holiday_characters.christmas import parse_intent
 from holiday_characters.episodic import INFERENCE_COORDINATOR
 from holiday_characters.memory import current_christmas_season
@@ -92,11 +93,15 @@ class Conversation:
         store=None,
         user_id=None,
         date_provider=date.today,
+        clock_provider=None,
         pending_ttl_hours=24,
     ):
         self.character = character
         self.inference = inference
         self.date_provider = date_provider
+        self.clock_provider = clock_provider or (
+            lambda: datetime.now(timezone.utc).astimezone(CENTRAL)
+        )
         self.pending_ttl_hours = pending_ttl_hours
         self.store = store
         self.user_id = user_id
@@ -133,6 +138,8 @@ class Conversation:
                 }
                 return routed, self.last_telemetry
         system = build_system_prompt(self.character)
+        if self._christmas_enabled():
+            system += "\n\n" + temporal_context(self.clock_provider()).prompt()
         user = {"role": "user", "content": message.strip()}
         recent_history = self.history[-12:]
         memories = (
