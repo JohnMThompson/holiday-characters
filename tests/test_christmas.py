@@ -144,6 +144,33 @@ def test_deterministic_wish_list_rendering_for_empty_one_and_many():
     )
 
 
+@pytest.mark.parametrize(
+    ("item", "accepted"),
+    [("x" * 80, True), ("x" * 81, False), ("ß" * 40, True), ("ß" * 41, False)],
+)
+def test_wish_length_matches_casefolded_storage_key_limit(tmp_path, item, accepted):
+    store = ConversationStore(tmp_path / f"length-{len(item)}-{accepted}.db")
+    session = Conversation(
+        load_character(Path("characters/santa")),
+        NoInference(),
+        store,
+        "alice",
+        lambda: date(2026, 12, 7),
+    )
+    message = f"I want a {item} for Christmas"
+    intent = parse_intent(message)
+    assert (intent is not None) is accepted
+    answer = session.reply(message)
+    if accepted:
+        assert "Shall I add" in answer
+        session.reply("Yes")
+        wishes = store.christmas_wishes(session.conversation_id, 2026)
+        assert len(wishes) == 1
+        assert len(wishes[0]["key"]) <= 80
+    else:
+        assert store.active_pending(session.conversation_id) is None
+
+
 def test_correction_supersedes_and_requires_fresh_acceptance(tmp_path):
     store = ConversationStore(tmp_path / "correct.db")
     session = Conversation(

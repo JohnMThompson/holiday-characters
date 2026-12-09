@@ -104,10 +104,11 @@ class Conversation:
             if not user_id:
                 raise ValueError("Persistent conversations require a user identifier")
             store.initialize()
-            self.conversation_id, self.history = store.open_conversation(
-                user_id, character.character_id
-            )
-            self._expected_sequence = store.next_sequence(self.conversation_id)
+            (
+                self.conversation_id,
+                self.history,
+                self._expected_sequence,
+            ) = store.open_conversation_snapshot(user_id, character.character_id)
         else:
             self.history = []
         self.last_telemetry: dict = {}
@@ -165,8 +166,9 @@ class Conversation:
             )
             + "\n\nThese sections alone establish saved personal-memory and current Christmas-list status. Recent dialogue may contain proposals, declined or cancelled requests, superseded items, removals, mistaken claims, or fiction; dialogue alone never changes that status. Character examples are not facts about this user."
         )
+        grounded_system = system + memory_section
         messages = [
-            {"role": "system", "content": system + memory_section},
+            {"role": "system", "content": grounded_system},
             *recent_history,
             user,
         ]
@@ -197,7 +199,7 @@ class Conversation:
         if not is_valid_response(answer):
             lexical_failures += 1
             retry_system = (
-                system
+                grounded_system
                 + "\n\nYour previous draft failed the application's basic language check. "
                 "Regenerate a brief, wholesome, family-friendly answer. Do not repeat any profanity or slur."
             )
@@ -265,7 +267,12 @@ class Conversation:
             self.store.active_pending(self.conversation_id) if self.store else None
         )
         if pending and pending["season_year"] != season:
-            self.store.cancel_pending(pending["id"], self.conversation_id, "expired")
+            self.store.cancel_pending(
+                pending["id"],
+                self.conversation_id,
+                self._expected_sequence,
+                "expired",
+            )
             pending = None
         if pending:
             correction = self._correction_item(message)
@@ -366,7 +373,12 @@ class Conversation:
                 self._finish_local(message, answer, already_persisted=True)
                 return answer
             # The ordinary turn below persists this user message exactly once.
-            self.store.cancel_pending(pending["id"], self.conversation_id, "cancelled")
+            self.store.cancel_pending(
+                pending["id"],
+                self.conversation_id,
+                self._expected_sequence,
+                "cancelled",
+            )
         intent = parse_intent(message)
         if intent is None:
             return None

@@ -1,4 +1,3 @@
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -166,6 +165,218 @@ def test_proposal_and_resolution_rollback_on_injected_storage_failure(
     assert store.christmas_wishes(session.conversation_id, 2026) == []
 
 
+def test_proposal_failure_rolls_back_sequence_messages_and_pending(
+    tmp_path, monkeypatch
+):
+    store = ConversationStore(tmp_path / "proposal-atomic.db")
+    session = new_session(store)
+    original = store._insert_message
+
+    def fail_confirmation(connection, conversation_id, sequence, role, content):
+        if role == "assistant":
+            raise RuntimeError("injected proposal failure")
+        return original(connection, conversation_id, sequence, role, content)
+
+    monkeypatch.setattr(store, "_insert_message", fail_confirmation)
+    with pytest.raises(RuntimeError, match="injected proposal"):
+        session.reply("I want a telescope for Christmas")
+    assert store.next_sequence(session.conversation_id) == 0
+    assert store.history_context(session.conversation_id) == []
+    assert store.active_memories(session.conversation_id) == []
+    assert store.active_pending(session.conversation_id) is None
+
+
+def test_stale_session_cannot_create_proposal_after_newer_turn(tmp_path):
+    store = ConversationStore(tmp_path / "stale-proposal.db")
+    current = new_session(store)
+    stale = new_session(store)
+    current.reply("Hello there")
+    with pytest.raises(StorageError, match="changed in another session"):
+        stale.reply("I want a telescope for Christmas")
+    assert store.next_sequence(current.conversation_id) == 2
+    assert len(store.history_context(current.conversation_id)) == 2
+    assert store.active_pending(current.conversation_id) is None
+    assert store.active_memories(current.conversation_id) == []
+
+
+def test_storage_rejects_normalized_key_over_limit_without_partial_proposal(tmp_path):
+    store = ConversationStore(tmp_path / "long-key.db")
+    session = new_session(store)
+    item = "ß" * 41  # casefold expands to 82 characters
+    with pytest.raises(StorageError, match="80-character key limit"):
+        store.propose(
+            session.conversation_id,
+            session._expected_sequence,
+            f"I want {item}",
+            f"Shall I add {item}?",
+            "add",
+            item,
+            2026,
+        )
+    assert store.next_sequence(session.conversation_id) == 0
+    assert store.history_context(session.conversation_id) == []
+    assert store.active_pending(session.conversation_id) is None
+
+
+def test_stale_session_cannot_cancel_newer_corrected_proposal(tmp_path):
+    store = ConversationStore(tmp_path / "stale-cancel.db")
+    current = new_session(store)
+    current.reply("I want a telescope for Christmas")
+    stale = new_session(store)
+    current.reply("Actually, a microscope instead")
+    pending = store.active_pending(current.conversation_id)
+    before = store.next_sequence(current.conversation_id)
+    with pytest.raises(StorageError, match="changed in another session"):
+        stale.reply("Tell me a story")
+    assert store.next_sequence(current.conversation_id) == before
+    assert store.active_pending(current.conversation_id)["id"] == pending["id"]
+    assert (
+        store.active_pending(current.conversation_id)["proposed_item"] == "microscope"
+    )
+
+
+def test_conversation_open_uses_consistent_history_and_sequence_snapshot(tmp_path):
+    store = ConversationStore(tmp_path / "snapshot.db")
+    store.initialize()
+    conversation_id, _ = store.open_conversation("alice", "santa")
+    for index in range(9):
+        store.append_turn(
+            conversation_id,
+            index * 2,
+            f"user turn {index}",
+            f"assistant turn {index}",
+        )
+    snapshot_id, history, sequence = store.open_conversation_snapshot("alice", "santa")
+    assert snapshot_id == conversation_id
+    assert sequence == 18
+    assert len(history) == 12
+    assert history[0]["content"] == "user turn 3"
+    assert history[-1]["content"] == "assistant turn 8"
+
+
+def _seed_memory(
+    store,
+    conversation_id,
+    *,
+    category="holiday_wish",
+    value="telescope",
+    key="telescope",
+    holiday="christmas",
+    season_year=2026,
+):
+    store.append_turn(
+        conversation_id,
+        store.next_sequence(conversation_id),
+        f"Source for {value}",
+        "Recorded.",
+        [
+            {
+                "action": "upsert",
+                "category": category,
+                "key": key,
+                "value": value,
+                "holiday": holiday,
+                "season_year": season_year,
+            }
+        ],
+    )
+    with store.connect() as db:
+        return db.execute(
+            "SELECT id FROM memories WHERE conversation_id=? AND category=? AND key=?",
+            (conversation_id, category, key),
+        ).fetchone()[0]
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("missing", "explicitly resolved"),
+        ("mismatched", "does not match"),
+        ("cross_conversation", "does not belong"),
+        ("inactive", "not an active"),
+        ("wrong_season", "not an active"),
+        ("non_christmas", "not an active"),
+    ],
+)
+def test_storage_rejects_invalid_removal_targets_atomically(
+    tmp_path, case, expected_error
+):
+    store = ConversationStore(tmp_path / f"target-{case}.db")
+    store.initialize()
+    conversation_id, _ = store.open_conversation("alice", "santa")
+    other_id, _ = store.open_conversation("bob", "santa")
+    target_conversation = other_id if case == "cross_conversation" else conversation_id
+    category = "favorite" if case == "non_christmas" else "holiday_wish"
+    season = 2025 if case == "wrong_season" else 2026
+    memory_id = None
+    if case != "missing":
+        memory_id = _seed_memory(
+            store,
+            target_conversation,
+            category=category,
+            season_year=season if category == "holiday_wish" else None,
+            holiday="christmas" if category == "holiday_wish" else None,
+        )
+    if case == "inactive":
+        with store.connect() as db:
+            db.execute("UPDATE memories SET status='inactive' WHERE id=?", (memory_id,))
+    item = "microscope" if case == "mismatched" else "telescope"
+    expected_sequence = store.next_sequence(conversation_id)
+    before_messages = len(store.history_context(conversation_id, 100))
+    with pytest.raises(StorageError, match=expected_error):
+        store.propose(
+            conversation_id,
+            expected_sequence,
+            "Remove the item",
+            "Question?",
+            "remove",
+            item,
+            2026,
+            memory_id,
+        )
+    assert store.next_sequence(conversation_id) == expected_sequence
+    assert len(store.history_context(conversation_id, 100)) == before_messages
+    assert store.active_pending(conversation_id) is None
+
+
+@pytest.mark.parametrize("target", [None, "original"])
+def test_invalid_corrected_removal_preserves_original_pending_operation(
+    tmp_path, target
+):
+    store = ConversationStore(tmp_path / f"correction-target-{target}.db")
+    session = new_session(store)
+    session.reply("I want a telescope for Christmas")
+    session.reply("Yes")
+    session.reply("Remove the telescope from my Christmas list")
+    pending = store.active_pending(session.conversation_id)
+    with store.connect() as db:
+        target_id = db.execute(
+            "SELECT id FROM memories WHERE conversation_id=? AND value='telescope'",
+            (session.conversation_id,),
+        ).fetchone()[0]
+    replacement_id = None if target is None else target_id
+    before_sequence = store.next_sequence(session.conversation_id)
+    before_history = store.history_context(session.conversation_id, 100)
+    expected = "explicitly resolved" if target is None else "does not match"
+    with pytest.raises(StorageError, match=expected):
+        store.supersede_pending(
+            session.conversation_id,
+            before_sequence,
+            pending["id"],
+            "Actually, a microscope instead",
+            "Shall I remove microscope?",
+            "microscope",
+            2026,
+            24,
+            replacement_id,
+        )
+    active = store.active_pending(session.conversation_id)
+    assert active["id"] == pending["id"]
+    assert active["proposed_item"] == "telescope"
+    assert store.next_sequence(session.conversation_id) == before_sequence
+    assert store.history_context(session.conversation_id, 100) == before_history
+
+
 def test_concurrent_confirmations_apply_once(tmp_path):
     store = ConversationStore(tmp_path / "concurrent-confirm.db")
     first = new_session(store)
@@ -192,7 +403,9 @@ def test_concurrent_proposals_enforce_single_active_operation(tmp_path):
     from threading import Barrier
 
     store.cancel_pending(
-        store.active_pending(session.conversation_id)["id"], session.conversation_id
+        store.active_pending(session.conversation_id)["id"],
+        session.conversation_id,
+        store.next_sequence(session.conversation_id),
     )
     expected = store.next_sequence(session.conversation_id)
     barrier = Barrier(2)
@@ -286,7 +499,7 @@ def test_database_rejects_cross_conversation_removal_target(tmp_path):
         memory_id = db.execute(
             "SELECT id FROM memories WHERE conversation_id=?", (first,)
         ).fetchone()[0]
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(StorageError, match="does not belong"):
         store.propose(
             second,
             0,

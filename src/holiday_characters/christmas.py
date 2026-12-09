@@ -4,6 +4,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from holiday_characters.storage import MEMORY_KEY_MAX_LENGTH
 from holiday_characters.validation import contains_prohibited_language
 
 
@@ -74,7 +75,12 @@ def parse_intent(message: str) -> ListIntent | None:
             match = pattern.fullmatch(text)
             if match:
                 item = _clean(match.group(1))
-                if not item or len(item) > 100 or _BAD_ITEM.search(item):
+                if (
+                    not item
+                    or len(item) > 100
+                    or len(item.casefold()) > MEMORY_KEY_MAX_LENGTH
+                    or _BAD_ITEM.search(item)
+                ):
                     return None
                 if re.match(r"^(?:no|not|never|without)\b", item, re.IGNORECASE):
                     return None

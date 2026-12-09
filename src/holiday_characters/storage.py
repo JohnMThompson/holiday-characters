@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 4
+MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
     "preference",
     "favorite",
@@ -247,6 +248,15 @@ class ConversationStore:
     def open_conversation(
         self, user_id: str, character_id: str
     ) -> tuple[int, list[dict[str, str]]]:
+        conversation_id, history, _ = self.open_conversation_snapshot(
+            user_id, character_id
+        )
+        return conversation_id, history
+
+    def open_conversation_snapshot(
+        self, user_id: str, character_id: str
+    ) -> tuple[int, list[dict[str, str]], int]:
+        """Open or resume a conversation with history and sequence from one snapshot."""
         if not isinstance(character_id, str) or not character_id.strip():
             raise ValueError(
                 "Persistent conversations require a non-empty character identifier"
@@ -277,8 +287,14 @@ class ConversationStore:
             except Exception:
                 connection.rollback()
                 raise
-        return row["id"], list(
-            reversed([{"role": r["role"], "content": r["content"]} for r in messages])
+        return (
+            row["id"],
+            list(
+                reversed(
+                    [{"role": r["role"], "content": r["content"]} for r in messages]
+                )
+            ),
+            row["next_sequence"],
         )
 
     def next_sequence(self, conversation_id: int) -> int:
@@ -316,6 +332,40 @@ class ConversationStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _validate_removal_target(
+        connection, conversation_id, memory_id, item, season_year
+    ):
+        if memory_id is None:
+            raise StorageError("A removal requires an explicitly resolved target")
+        row = connection.execute(
+            "SELECT category,key,value,holiday,season_year,status FROM memories WHERE id=? AND conversation_id=?",
+            (memory_id, conversation_id),
+        ).fetchone()
+        if row is None:
+            raise StorageError("Removal target does not belong to this conversation")
+        if (
+            row["category"] != "holiday_wish"
+            or row["status"] != "active"
+            or (row["holiday"] or "").casefold() != "christmas"
+            or row["season_year"] != season_year
+        ):
+            raise StorageError(
+                "Removal target is not an active Christmas wish for this season"
+            )
+        if item.casefold() not in {row["value"].casefold(), row["key"].casefold()}:
+            raise StorageError("Removal target does not match the proposed item")
+        return row
+
+    @staticmethod
+    def _normalized_wish_key(item):
+        if not isinstance(item, str) or not item.strip() or len(item) > 100:
+            raise StorageError("Invalid Christmas wish item")
+        key = item.casefold()
+        if not key or len(key) > MEMORY_KEY_MAX_LENGTH:
+            raise StorageError("Christmas wish item exceeds the 80-character key limit")
+        return key
+
     def active_pending(self, conversation_id: int):
         with self.connect() as connection:
             row = connection.execute(
@@ -348,12 +398,27 @@ class ConversationStore:
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                self._normalized_wish_key(item)
                 active = connection.execute(
                     "SELECT id FROM pending_operations WHERE conversation_id=? AND status='active'",
                     (conversation_id,),
                 ).fetchone()
                 if active:
                     raise StorageError("A pending operation already exists")
+                if operation_type == "remove":
+                    self._validate_removal_target(
+                        connection, conversation_id, memory_id, item, season_year
+                    )
+                elif operation_type != "add" or memory_id is not None:
+                    raise StorageError("Invalid Christmas list operation")
+                changed = connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                if changed.rowcount != 1:
+                    raise StorageError(
+                        "Conversation changed in another session; reopen it to load the latest history"
+                    )
                 user_id = self._insert_message(
                     connection, conversation_id, expected_count, "user", user_text
                 )
@@ -363,10 +428,6 @@ class ConversationStore:
                     expected_count + 1,
                     "assistant",
                     question,
-                )
-                connection.execute(
-                    "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
-                    (conversation_id, expected_count),
                 )
                 connection.execute(
                     "INSERT INTO pending_operations(id,conversation_id,operation_type,proposed_item,memory_id,holiday,season_year,source_message_id,confirmation_message_id,current_prompt_message_id,authorization_message_id,created_at,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -411,6 +472,7 @@ class ConversationStore:
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                self._normalized_wish_key(item)
                 old = connection.execute(
                     "SELECT * FROM pending_operations WHERE id=? AND conversation_id=? AND status='active'",
                     (pending_id, conversation_id),
@@ -429,6 +491,12 @@ class ConversationStore:
                     raise StorageError(
                         "Pending confirmation is no longer the latest assistant question"
                     )
+                if old["operation_type"] == "remove":
+                    self._validate_removal_target(
+                        connection, conversation_id, memory_id, item, season_year
+                    )
+                elif memory_id is not None:
+                    raise StorageError("An addition cannot have a removal target")
                 changed = connection.execute(
                     "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
                     (conversation_id, expected_count),
@@ -458,7 +526,7 @@ class ConversationStore:
                         conversation_id,
                         old["operation_type"],
                         item,
-                        old["memory_id"] if memory_id is None else memory_id,
+                        memory_id,
                         "christmas",
                         season_year,
                         source_id,
@@ -484,7 +552,7 @@ class ConversationStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 pending = connection.execute(
-                    "SELECT id, expires_at, status, current_prompt_message_id FROM pending_operations WHERE id=? AND conversation_id=?",
+                    "SELECT id, expires_at, status, current_prompt_message_id, operation_type, memory_id, proposed_item, season_year FROM pending_operations WHERE id=? AND conversation_id=?",
                     (pending_id, conversation_id),
                 ).fetchone()
                 if (
@@ -498,6 +566,14 @@ class ConversationStore:
                 ):
                     raise StorageError(
                         "Pending confirmation is no longer the latest assistant question"
+                    )
+                if pending["operation_type"] == "remove":
+                    self._validate_removal_target(
+                        connection,
+                        conversation_id,
+                        pending["memory_id"],
+                        pending["proposed_item"],
+                        pending["season_year"],
                     )
                 changed = connection.execute(
                     "UPDATE conversations SET next_sequence=next_sequence+2 WHERE id=? AND next_sequence=?",
@@ -526,14 +602,32 @@ class ConversationStore:
                 connection.rollback()
                 raise
 
-    def cancel_pending(self, pending_id, conversation_id, status="cancelled"):
+    def cancel_pending(
+        self, pending_id, conversation_id, expected_count, status="cancelled"
+    ):
         if status not in {"cancelled", "expired"}:
             raise ValueError("Invalid pending operation status")
         with self.connect() as connection:
-            connection.execute(
-                "UPDATE pending_operations SET status=? WHERE id=? AND conversation_id=? AND status='active'",
-                (status, pending_id, conversation_id),
-            )
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                current = connection.execute(
+                    "UPDATE conversations SET next_sequence=next_sequence WHERE id=? AND next_sequence=?",
+                    (conversation_id, expected_count),
+                )
+                if current.rowcount != 1:
+                    raise StorageError(
+                        "Conversation changed in another session; reopen it to load the latest history"
+                    )
+                updated = connection.execute(
+                    "UPDATE pending_operations SET status=? WHERE id=? AND conversation_id=? AND status='active'",
+                    (status, pending_id, conversation_id),
+                )
+                if updated.rowcount != 1:
+                    raise StorageError("Pending operation is no longer active")
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
 
     @staticmethod
     def _insert_message(connection, conversation_id, sequence, role, content):
@@ -619,7 +713,7 @@ class ConversationStore:
                             "Pending operation belongs to a different Christmas season"
                         )
                     if pending["operation_type"] == "add":
-                        key = pending["proposed_item"].casefold()
+                        key = self._normalized_wish_key(pending["proposed_item"])
                         connection.execute(
                             "INSERT INTO memories(conversation_id,category,key,value,source_message_id,holiday,season_year,status,created_at,updated_at) VALUES(?,'holiday_wish',?,?,?,'christmas',?,'active',?,?) ON CONFLICT DO UPDATE SET status='active', source_message_id=excluded.source_message_id, deactivated_by_message_id=NULL, updated_at=excluded.updated_at",
                             (
@@ -667,6 +761,13 @@ class ConversationStore:
         answer: str,
         operations: list[dict] | None = None,
     ):
+        """Append a turn and optional legacy memory operations.
+
+        The ``operations`` parameter is an internal compatibility interface for
+        historical extraction tests and experiments. Production conversation code
+        must pass no operations; Christmas wish mutations require the confirmation
+        workflow and must not use this method to bypass it.
+        """
         now = self._now()
         operations = operations or []
         with self.connect() as connection:

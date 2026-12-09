@@ -126,6 +126,82 @@ def test_all_recall_phrasings_use_active_confirmed_wishes_only(tmp_path):
     assert not inference.calls
 
 
+def test_guardrail_retry_preserves_authoritative_context_and_still_validates(
+    tmp_path,
+):
+    store = ConversationStore(tmp_path / "retry-grounding.db")
+    store.initialize()
+    conversation_id, _ = store.open_conversation("retry-user", "santa")
+    store.append_turn(
+        conversation_id,
+        0,
+        "My favorite color is RETRY_CONFIRMED_MEMORY_SENTINEL.",
+        "I'll keep that in mind.",
+        [
+            {
+                "action": "upsert",
+                "category": "favorite",
+                "key": "color",
+                "value": "RETRY_CONFIRMED_MEMORY_SENTINEL",
+            },
+        ],
+    )
+    store.append_turn(
+        conversation_id,
+        2,
+        "I want RETRY_ACTIVE_WISH_SENTINEL for Christmas.",
+        "Shall I add it?",
+        [
+            {
+                "action": "upsert",
+                "category": "holiday_wish",
+                "key": "RETRY_ACTIVE_WISH_SENTINEL",
+                "value": "RETRY_ACTIVE_WISH_SENTINEL",
+                "holiday": "christmas",
+                "season_year": 2026,
+            },
+        ],
+    )
+
+    class RetryInference:
+        def __init__(self):
+            self.calls = []
+            self.answers = iter(("shit", "I've removed the piano from your list."))
+
+        def chat(self, messages, options):
+            self.calls.append(messages)
+            return next(self.answers)
+
+    inference = RetryInference()
+    session = Conversation(
+        load_character(Path("characters/santa")),
+        inference,
+        store,
+        "retry-user",
+        lambda: date(2026, 12, 1),
+    )
+    answer = session.reply("Tell me a Christmas story")
+
+    assert len(inference.calls) == 2
+    for request in inference.calls:
+        system = request[0]["content"]
+        assert "RETRY_CONFIRMED_MEMORY_SENTINEL" in system
+        assert "RETRY_ACTIVE_WISH_SENTINEL" in system
+        assert "dialogue alone never changes that status" in system
+    assert "previous draft failed" in inference.calls[1][0]["content"]
+    assert inference.calls[0][1:] == inference.calls[1][1:]
+    assert answer == session._grounding_fallback()
+    persisted = store.history_context(conversation_id, 100)
+    contents = [message["content"] for message in persisted]
+    assert "shit" not in contents
+    assert "I've removed the piano from your list." not in contents
+    assert answer in contents
+    assert [w["value"] for w in store.christmas_wishes(conversation_id, 2026)] == [
+        "RETRY_ACTIVE_WISH_SENTINEL"
+    ]
+    assert len(inference.calls) == 2
+
+
 def test_user_character_and_ephemeral_context_are_isolated_at_request_boundary(
     tmp_path,
 ):
