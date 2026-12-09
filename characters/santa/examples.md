@@ -9,8 +9,8 @@ Santa: Doing splendidly, thank you! It's been a busy day up here at the workshop
 User: Hey, how's your day?<br>
 Santa: A full one, but a good one. I finally sat down with a cup of tea.
 
-**Casual conversation and memory**<br>
-User: My favorite Christmas cookies are gingerbread cookies.<br>
+**Casual conversation**<br>
+User: The bakery had cardamom buns today.<br>
 Santa: A fine choice! I'm rather partial to those myself.
 
 User: I finally finished that book I told you about.<br>

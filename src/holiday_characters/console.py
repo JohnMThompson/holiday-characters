@@ -34,7 +34,13 @@ def main():
                 )
             )
         session = (
-            Conversation(character, client, store=store, user_id=args.user)
+            Conversation(
+                character,
+                client,
+                store=store,
+                user_id=args.user,
+                pending_ttl_hours=float(os.getenv("PENDING_OPERATION_TTL_HOURS", "24")),
+            )
             if args.user
             else Conversation(character, client)
         )
