@@ -1,6 +1,8 @@
 """SQLite persistence for conversations and grounded long-term memories."""
 
+import os
 import sqlite3
+import stat
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,15 +23,56 @@ class StorageError(RuntimeError):
     """A persistence operation failed or encountered stale concurrent state."""
 
 
+def _mkdir_private(directory: Path) -> None:
+    """Create missing application directories privately without chmodding existing ones."""
+    missing = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    for path in reversed(missing):
+        try:
+            path.mkdir(mode=0o700)
+            os.chmod(path, 0o700)
+        except FileExistsError:
+            # Another initializer won the race; retain its directory and mode.
+            if not path.is_dir():
+                raise
+
+
+def _create_private_database(path: str) -> None:
+    """Atomically create an absent SQLite file at 0600; never truncate an existing file."""
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except FileExistsError:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError(f"Database path is not a regular file: {path}")
+    else:
+        os.fchmod(descriptor, 0o600)
+        os.close(descriptor)
+
+
 class ConversationStore:
     def __init__(self, path: str | Path, clock=None):
         self.path = str(path)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if self.path != ":memory:":
-            Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+            expanded = Path(self.path).expanduser()
+            _mkdir_private(expanded.parent)
+            self.path = str(expanded)
 
     def connect(self):
-        connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        if self.path != ":memory:":
+            _create_private_database(self.path)
+            connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        else:
+            connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection

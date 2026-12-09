@@ -104,4 +104,71 @@ The v0.1.1 Compose `restart: unless-stopped` policy takes effect when the app co
 
 ## Data and backups
 
-`/srv/data/holiday-characters` persists across image replacements. It is runtime state and must stay out of Git. The current application has no automated production backup mechanism. Before enabling any future persistent conversation or memory feature, define and test a backup and restore procedure, retention policy, and protection for any personal data. Backups must not include production data in this repository.
+`/srv/data/holiday-characters` persists across image replacements. It is runtime state and must stay out of Git. The application uses `DATABASE_PATH` (production: `/app/data/characters.db`). Newly created database directories use mode `0700` and new database files use mode `0600`; existing directories are not chmodded. The bind-mounted host directory must be writable by the container's non-root `appuser` (UID/GID from the image). For an existing database, stop all writers, preserve a backup, then set its owner to the container's numeric `appuser` UID/GID and its mode to `0600`; set the host data directory owner to that UID/GID and mode to `0700` if it is intended to be application-private. Do not recursively chmod unrelated files.
+
+### Administrative inspection and backups
+
+Use the CLI on a host with the application package installed, or inside the container, and set `DATABASE_PATH` to the database location. Inspection refuses to create a missing source database:
+
+```sh
+DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin status
+DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin users
+DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin delete-user '<exact-id>' --confirm-user '<exact-id>'
+```
+
+Create a validated backup at a new, explicit destination. It uses SQLite's online backup API, validates integrity and foreign keys, and publishes atomically only after validation. Existing destinations are never overwritten:
+
+```sh
+DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin backup /srv/backups/holiday-characters/characters-$(date +%F-%H%M%S).db
+```
+
+This host-compatible invocation can be called by Pileated's existing nightly Restic staging process; stage the resulting backup file into the existing Restic source directory. This repository does not install or change any backup jobs:
+
+```sh
+docker compose -p holiday-characters -f /srv/apps/holiday-characters/compose.pileated.yaml --env-file /srv/apps/holiday-characters/.env.pileated exec -T app python -m holiday_characters.admin backup /app/data/backups/characters-$(date +%F-%H%M%S).db
+```
+
+The mounted data directory must permit the container user to create the backup subdirectory. Backups are mode `0600`; protect and retain them as private conversation data.
+
+### Offline restore
+
+1. Disable release polling and stop the application container and every persistent console/background worker that can write to the database.
+2. Validate the selected backup while it is still separate from the live path:
+
+   ```sh
+   DATABASE_PATH=/srv/backups/selected.db python3 -m holiday_characters.admin status
+   ```
+
+   Require schema version 5 (or a version supported by the application), `integrity_check: ok`, and zero foreign-key violations.
+3. Preserve the current database as a recovery copy, then replace it while writers remain stopped. Move each existing sidecar (`-wal`, `-shm`, and `-journal`) beside the recovery copy before installing the backup; never leave a stale sidecar beside the replacement database:
+
+   ```sh
+   data=/srv/data/holiday-characters
+   stamp=$(date +%F-%H%M%S)
+   if [ -e "$data/characters.db" ]; then sudo mv "$data/characters.db" "$data/characters.db.pre-restore-$stamp"; fi
+   for suffix in -wal -shm -journal; do
+     if [ -e "$data/characters.db$suffix" ]; then sudo mv "$data/characters.db$suffix" "$data/characters.db.pre-restore-$stamp$suffix"; fi
+   done
+   app_uid=$(docker run --rm --entrypoint id holiday-characters:0.2.0 -u appuser)
+   app_gid=$(docker run --rm --entrypoint id holiday-characters:0.2.0 -g appuser)
+   sudo install -o "$app_uid" -g "$app_gid" -m 0600 /srv/backups/selected.db "$data/characters.db"
+   ```
+
+   The commands read the numeric IDs from the selected production image; use the exact known-good image tag if restoring another release. If the database did not previously exist, skip its `mv`. Keep the recovery copy and its sidecars private.
+4. Run the status command against the restored file again, start the application, verify `/health`, then make a persistent Santa conversation and confirm it survives an application restart. Re-enable release polling after validation.
+
+Never restore a historical snapshot automatically during ordinary application recovery. A restore returns the database to the snapshot point and loses messages written after that snapshot.
+
+### Controlled first deployment of v0.2.0
+
+This release introduces persistent conversation data and schema v5. Carry out these steps on Pileated only after v0.2.0 has been explicitly approved and published as a stable release.
+
+1. Record the current deployed version and commit from `/var/lib/holiday-characters-deploy/deployed-release`. Check the timer/service status, current Compose configuration, running image, and `/health`; record that the existing production release is healthy.
+2. Temporarily disable polling with `sudo systemctl disable --now holiday-characters-deploy.timer`. Confirm no deployment service is running and no database writer or persistent console/episode worker is active.
+3. Check whether `/srv/data/holiday-characters/characters.db` exists. If it does, create a uniquely named pre-deployment backup using the online backup command above, then run `status` on that backup and require a clean integrity and foreign-key check. If there is no existing database, record that explicitly; do not attempt to back up a nonexistent path.
+4. Review and approve the release, then publish v0.2.0. Only after publication, manually start `holiday-characters-deploy.service`; inspect its journal and deployed-release record. The poller selects published stable releases and does not deploy a PR merge by itself.
+5. Confirm the persistent data mount and ownership. Explicitly initialize or migrate schema v5 with `docker compose -p holiday-characters -f compose.pileated.yaml --env-file .env.pileated exec -T app python -m holiday_characters.admin init`, then run the same command with `status`. Require schema version 5, `integrity_check: ok`, and zero foreign-key violations. The health-only HTTP application startup does not initialize SQLite; on a fresh install, `init` creates the database file and schema.
+6. Verify `/health`, inspect application logs for errors, exercise a real Santa inference using a persistent user identifier, restart/recreate the application, and confirm the Santa conversation resumes. Check the CLI counts and integrity again.
+7. Re-enable ordinary polling with `sudo systemctl enable --now holiday-characters-deploy.timer` and verify its next run is scheduled.
+
+If application rollback is needed, disable polling, stop the app, check out the known-good application release/commit and recreate its version-specific image as described above. Keep the live database in place unless the old application cannot read the migrated schema. For a database rollback, stop all writers and use the offline restore procedure with the pre-deployment snapshot. That restore loses all messages written after the snapshot; preserve a separate copy of the current database first. Do not couple ordinary container recovery to snapshot restoration.
