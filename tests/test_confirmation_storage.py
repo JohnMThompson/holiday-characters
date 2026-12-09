@@ -461,7 +461,7 @@ def test_stale_removal_target_rolls_back_confirmation(tmp_path):
         db.execute(
             "UPDATE memories SET status='inactive' WHERE id=?", (pending["memory_id"],)
         )
-    with pytest.raises(StorageError, match="no longer active"):
+    with pytest.raises(StorageError, match="not an active"):
         store.resolve_pending(
             session.conversation_id,
             session._expected_sequence,
@@ -472,6 +472,86 @@ def test_stale_removal_target_rolls_back_confirmation(tmp_path):
             current_season=2026,
         )
     assert store.active_pending(session.conversation_id)["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error"),
+    [
+        ("identity", "does not match"),
+        ("season", "not an active"),
+        ("category", "not an active"),
+        ("holiday", "not an active"),
+        ("inactive", "not an active"),
+    ],
+)
+def test_invalidated_removal_target_rolls_back_confirmation(
+    tmp_path, mutation, expected_error
+):
+    store = ConversationStore(tmp_path / f"invalid-remove-{mutation}.db")
+    session = new_session(store)
+    session.reply("I want a telescope for Christmas")
+    session.reply("Yes")
+    session.reply("Remove the telescope from my Christmas list")
+    pending = store.active_pending(session.conversation_id)
+    memory_id = pending["memory_id"]
+
+    with store.connect() as db:
+        if mutation == "identity":
+            db.execute(
+                "UPDATE memories SET key='microscope',value='microscope' WHERE id=?",
+                (memory_id,),
+            )
+        elif mutation == "season":
+            db.execute("UPDATE memories SET season_year=2025 WHERE id=?", (memory_id,))
+        elif mutation == "category":
+            db.execute(
+                "UPDATE memories SET category='favorite',holiday=NULL,season_year=NULL WHERE id=?",
+                (memory_id,),
+            )
+        elif mutation == "holiday":
+            db.execute("UPDATE memories SET holiday='easter' WHERE id=?", (memory_id,))
+        else:
+            db.execute("UPDATE memories SET status='inactive' WHERE id=?", (memory_id,))
+
+    sequence_before = store.next_sequence(session.conversation_id)
+    history_before = store.history_context(session.conversation_id, 100)
+    pending_before = store.active_pending(session.conversation_id)
+    with pytest.raises(StorageError, match=expected_error):
+        store.resolve_pending(
+            session.conversation_id,
+            session._expected_sequence,
+            pending["id"],
+            "Yes",
+            "Done, I've removed the telescope.",
+            "completed",
+            current_season=2026,
+        )
+
+    assert store.next_sequence(session.conversation_id) == sequence_before
+    assert store.history_context(session.conversation_id, 100) == history_before
+    assert store.active_pending(session.conversation_id) == pending_before
+    with store.connect() as db:
+        memory = db.execute(
+            "SELECT status,category,holiday,season_year,deactivated_by_message_id "
+            "FROM memories WHERE id=?",
+            (memory_id,),
+        ).fetchone()
+        operation = db.execute(
+            "SELECT status,authorization_message_id FROM pending_operations WHERE id=?",
+            (pending["id"],),
+        ).fetchone()
+        expected_status = "inactive" if mutation == "inactive" else "active"
+        assert memory[0] == expected_status
+        assert memory[4] is None
+        assert operation[0] == "active"
+        assert operation[1] is None
+        assert (
+            db.execute(
+                "SELECT count(*) FROM messages WHERE conversation_id=? AND content=?",
+                (session.conversation_id, "Done, I've removed the telescope."),
+            ).fetchone()[0]
+            == 0
+        )
 
 
 def test_database_rejects_cross_conversation_removal_target(tmp_path):

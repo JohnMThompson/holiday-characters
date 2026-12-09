@@ -727,6 +727,13 @@ class ConversationStore:
                             ),
                         )
                     else:
+                        self._validate_removal_target(
+                            connection,
+                            conversation_id,
+                            pending["memory_id"],
+                            pending["proposed_item"],
+                            pending["season_year"],
+                        )
                         changed = connection.execute(
                             "UPDATE memories SET status='inactive',deactivated_by_message_id=?,updated_at=? WHERE id=? AND conversation_id=? AND status='active'",
                             (
