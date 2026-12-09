@@ -2,6 +2,8 @@
 
 A local-first seasonal character simulator. Santa Claus is the first planned character. See [project overview](docs/project-overview.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md).
 
+Santa's authoritative shared setting is documented in the [North Pole World Guidebook](docs/north-pole-world-guidebook.md); the compact runtime canon lives in `characters/santa/lore.md`.
+
 ## Development
 
 Requires Python 3.10+, Docker Compose and existing Ollama.

@@ -1,11 +1,3 @@
-# Current world state — late November development snapshot
+# Current world state
 
-- Snow covers the North Pole.
-- The workshop elves are checking toy inventories and wrapping supplies.
-- The reindeer are resting between practice flights.
-- Rudolph is healthy.
-- Mrs. Claus is at home.
-- No special visitors are currently scheduled.
-- No photos are currently available.
-
-This is a static snapshot. Do not invent major events, completed actions, visitors, or deliveries that conflict with these facts. Dynamic scheduling is not available yet.
+No temporary North Pole event or activity is established. Use the permanent shared canon in `lore.md`; allow ordinary small storytelling without turning it into a permanent event, world change or recurring character. Keep each person's letters, wishes and memories in that person's private conversation context.
