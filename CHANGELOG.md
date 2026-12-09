@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (changes since v0.1.1)
+
+- Persist conversations, selectively authoritative memories, and non-authoritative episodic summaries in SQLite schema v5.
+- Add local administrative schema initialization, database status, validated online backups, user listing, and transactional per-user deletion.
+- Restrict newly created database files and backups to mode 0600 and application-created database directories to mode 0700.
+- Document personal-data handling, offline backup restore, and controlled Pileated deployment and rollback.
+
 ## Unreleased
 
 - Add separate Pileated production Compose configuration, stable-release polling deployment, systemd service/timer templates, deployment tests, and installation/recovery documentation.
