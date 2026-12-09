@@ -6,6 +6,8 @@ GitHub is the source of truth. A systemd timer runs an installed, application-sp
 
 The production Compose file joins the existing external `inference` network and a private application network. The service uses `http://ollama:11434`, binds `127.0.0.1:8085`, and mounts persistent data at `/app/data`. Its HTTP health check establishes only that the application endpoint responds. It does not establish successful Ollama inference; test inference separately during production validation.
 
+The v0.3.0 application adds the North Pole Guidebook and deterministic temporal context at inference time. It does not change the SQLite schema: the existing schema v5, Pileated release poller, persistent data mount, and nightly Restic backup arrangements remain applicable. The Thanksgiving-based active communication season is informational; messages can still arrive year-round, and this release does not initiate messages.
+
 ## Initial Pileated installation
 
 Install Docker Engine and the Compose plugin, `git`, `curl`, `jq`, `flock`, Python-independent systemd tools, and ensure the existing external `inference` network is present. The inference network and Ollama are shared infrastructure; do not modify them as part of this installation.
@@ -172,3 +174,7 @@ This release introduces persistent conversation data and schema v5. Carry out th
 7. Re-enable ordinary polling with `sudo systemctl enable --now holiday-characters-deploy.timer` and verify its next run is scheduled.
 
 If application rollback is needed, disable polling, stop the app, check out the known-good application release/commit and recreate its version-specific image as described above. Keep the live database in place unless the old application cannot read the migrated schema. For a database rollback, stop all writers and use the offline restore procedure with the pre-deployment snapshot. That restore loses all messages written after the snapshot; preserve a separate copy of the current database first. Do not couple ordinary container recovery to snapshot restoration.
+
+### v0.3.0 release validation
+
+v0.3.0 changes character canon and adds inference-time calendar context only. It has no database migration or initialization requirement; the existing SQLite schema v5 and Pileated deployment and backup arrangements remain applicable. Follow the ordinary approved stable-release deployment process above, then validate HTTP health and separately test a Santa inference. Do not treat the informational communication season as a scheduler or message initiator.

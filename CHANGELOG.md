@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — The North Pole (changes since v0.2.0)
+
+- Establish the North Pole World Guidebook as the authoritative shared setting, with four canonical locations and established inhabitants, including Bernard and Pip; keep compact runtime canon aligned with it.
+- Remove the stale late-November world snapshot from runtime canon.
+- Add a deterministic annual calendar with a Thanksgiving-based active communication season, Central Time awareness, seasonal phases and typical daily routines.
+- Generate temporary temporal context at inference time on every Santa turn. The active communication season is informational; incoming conversations remain available year-round and the application does not initiate messages.
+- Keep shared canon, per-turn temporal context and private user memories separate. No database schema changes; SQLite schema v5 remains supported.
+
 ## 0.2.0 (changes since v0.1.1)
 
 - Persist conversations, selectively authoritative memories, and non-authoritative episodic summaries in SQLite schema v5.
@@ -9,7 +17,11 @@
 
 ## Unreleased
 
-- Add separate Pileated production Compose configuration, stable-release polling deployment, systemd service/timer templates, deployment tests, and installation/recovery documentation.
+- No unreleased entries.
+
+## Historical changes with release attribution not established
+
+The entries below predate the recorded v0.2.0 release, but the repository history does not establish which release first included them. Their original ordering is preserved; no version attribution is inferred.
 
 - Select `gemma3:4b` as the provisional initial Santa model; set the console and `.env.example` defaults and document evaluation rationale and override paths.
 - Refine Santa's text-message voice for shorter, emotionally responsive replies, natural endings, truthful capability disclosures, and consistent character persistence; expand varied behavioral examples.

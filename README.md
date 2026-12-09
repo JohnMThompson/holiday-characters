@@ -2,7 +2,7 @@
 
 A local-first seasonal character simulator. Santa Claus is the first planned character. See [project overview](docs/project-overview.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md).
 
-Santa's authoritative shared setting is documented in the [North Pole World Guidebook](docs/north-pole-world-guidebook.md); the compact runtime canon lives in `characters/santa/lore.md`.
+Santa's authoritative shared setting is documented in the [North Pole World Guidebook](docs/north-pole-world-guidebook.md); the compact runtime canon in `characters/santa/lore.md` is its concise inference-time counterpart. Each Santa turn also receives deterministic temporal context generated from the current Central Time clock and annual calendar. Shared canon, temporary temporal context and private user memories are separate. The active communication season is informational and does not initiate messages; incoming conversations remain available year-round. This release does not change SQLite schema v5.
 
 ## Development
 
