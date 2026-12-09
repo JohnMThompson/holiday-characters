@@ -30,6 +30,7 @@ class StubInference:
         "You mentioned gingerbread cookies earlier.",
         "I've updated your favorite cookie to gingerbread.",
         "I've added your birthday to my records.",
+        "Noted! A brass compass – a fine addition to your list.",
     ],
 )
 def test_unsupported_persistent_memory_claims_are_detected(response):
@@ -40,6 +41,19 @@ def test_ordinary_santa_activity_is_not_flagged():
     assert not claims_persistent_memory_change(
         "The elves have added a fresh row of toys to the sleigh."
     )
+
+
+def test_exact_add_confirmation_without_pending_cannot_create_memory(tmp_path):
+    store = ConversationStore(tmp_path / "no-pending.db")
+    false_ack = "Noted! A brass compass – a fine addition to your list."
+    inference = StubInference(false_ack)
+    session = Conversation(
+        load_character(Path("characters/santa")), inference, store, "alice"
+    )
+    answer = session.reply("Yes, please add it to my Christmas list")
+    assert answer == session._grounding_fallback()
+    assert store.christmas_wishes(session.conversation_id, 2026) == []
+    assert store.active_pending(session.conversation_id) is None
 
 
 @pytest.mark.parametrize(

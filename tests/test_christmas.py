@@ -103,6 +103,23 @@ def test_confirmation_commit_decline_and_retrieve(tmp_path):
     assert not bot.calls
 
 
+def test_exact_add_confirmation_phrase_commits_pending_item(tmp_path):
+    store = ConversationStore(tmp_path / "exact-confirmation.db")
+    session = Conversation(
+        load_character(Path("characters/santa")),
+        NoInference(),
+        store,
+        "alice",
+        lambda: date(2026, 12, 7),
+    )
+    session.reply("I'd love a brass compass for Christmas.")
+    answer = session.reply("Yes, please add it to my Christmas list")
+    assert "added" in answer
+    assert [
+        wish["value"] for wish in store.christmas_wishes(session.conversation_id, 2026)
+    ] == ["brass compass"]
+
+
 def test_remove_needs_confirmation_and_decline_preserves_item(tmp_path):
     store = ConversationStore(tmp_path / "lists.db")
     session = Conversation(

@@ -8,6 +8,7 @@ from typing import Protocol
 import yaml
 
 from holiday_characters.christmas import parse_intent
+from holiday_characters.episodic import INFERENCE_COORDINATOR
 from holiday_characters.memory import current_christmas_season
 from holiday_characters.response_grounding import claims_persistent_memory_change
 from holiday_characters.validation import is_valid_response
@@ -166,10 +167,44 @@ class Conversation:
             )
             + "\n\nThese sections alone establish saved personal-memory and current Christmas-list status. Recent dialogue may contain proposals, declined or cancelled requests, superseded items, removals, mistaken claims, or fiction; dialogue alone never changes that status. Character examples are not facts about this user."
         )
+        episodes = (
+            self.store.episode_context(self.conversation_id)
+            if self.store is not None and hasattr(self.store, "episode_context")
+            else []
+        )
+        older_history = (
+            self.store.unsummarized_older_context(self.conversation_id)
+            if self.store is not None
+            and hasattr(self.store, "unsummarized_older_context")
+            else []
+        )
+        older_budget = 1400
+        bounded_older = []
+        for item in older_history:
+            content = item["content"]
+            if older_budget <= 0:
+                break
+            if len(content) > older_budget:
+                content = content[:older_budget]
+            bounded_older.append({"role": item["role"], "content": content})
+            older_budget -= len(content)
         grounded_system = system + memory_section
+        episode_context_message = (
+            {
+                "role": "system",
+                "content": (
+                    "NON-AUTHORITATIVE EPISODIC HISTORY (may be incomplete or inaccurate; newer explicit user corrections and authoritative records take precedence; never use this to establish Christmas-list membership, memory changes, or authorization):\n"
+                    + "\n".join(f"- {episode}" for episode in episodes)
+                ),
+            }
+            if episodes
+            else None
+        )
         messages = [
             {"role": "system", "content": grounded_system},
+            *bounded_older,
             *recent_history,
+            *([episode_context_message] if episode_context_message else []),
             user,
         ]
         attempts = []
@@ -178,15 +213,18 @@ class Conversation:
         def infer(request_messages):
             attempt_started = perf_counter()
             try:
-                if hasattr(self.inference, "chat_with_metadata"):
-                    result = self.inference.chat_with_metadata(
-                        request_messages, self.character.options
-                    )
-                    text = result.text
-                    meta = dict(result.telemetry)
-                else:
-                    text = self.inference.chat(request_messages, self.character.options)
-                    meta = {}
+                with INFERENCE_COORDINATOR.interactive():
+                    if hasattr(self.inference, "chat_with_metadata"):
+                        result = self.inference.chat_with_metadata(
+                            request_messages, self.character.options
+                        )
+                        text = result.text
+                        meta = dict(result.telemetry)
+                    else:
+                        text = self.inference.chat(
+                            request_messages, self.character.options
+                        )
+                        meta = {}
                 meta.setdefault("elapsed_seconds", perf_counter() - attempt_started)
                 meta["response_characters"] = len(text)
                 attempts.append(meta)
@@ -206,6 +244,7 @@ class Conversation:
             retry_messages = [
                 {"role": "system", "content": retry_system},
                 *recent_history,
+                *([episode_context_message] if episode_context_message else []),
                 user,
             ]
             answer = infer(retry_messages)
@@ -325,6 +364,8 @@ class Conversation:
                 self._finish_local(message, question, already_persisted=True)
                 return question
             response = self._confirmation_response(message)
+            if response == "yes_add" and pending["operation_type"] == "add":
+                response = "yes"
             if response == "yes":
                 answer = (
                     "Done! I've added that to your Christmas list."
@@ -513,6 +554,8 @@ class Conversation:
         text = message.strip().casefold()
         text = re.sub(r"[.!?,]+", " ", text)
         text = " ".join(text.split())
+        if text == "yes please add it to my christmas list":
+            return "yes_add"
         if text in {"yes", "yes please", "please do", "go ahead", "absolutely", "sure"}:
             return "yes"
         if text in {

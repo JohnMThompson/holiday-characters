@@ -35,11 +35,11 @@ def test_fresh_database_and_idempotent_initialization(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert {
             r[0]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        } >= {"users", "conversations", "messages"}
+        } >= {"users", "conversations", "messages", "conversation_episodes"}
 
 
 def test_persistence_across_instances_identity_and_order(store):
@@ -67,9 +67,7 @@ def test_complete_storage_bounded_inference_history(store):
     for i in range(8):
         session.reply(f"turn {i}")
     assert len(session.history) == 12
-    assert (
-        len(session.inference.calls[-2]) == 14
-    )  # conversation system + 12 recent + current user
+    assert len(session.inference.calls[-2]) >= 14  # includes bounded older history
     assert len(conversation(store).history) == 12
 
 

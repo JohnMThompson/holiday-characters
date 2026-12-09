@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
     "preference",
@@ -212,6 +212,29 @@ class ConversationStore:
             BEGIN SELECT RAISE(ABORT,'completed operation requires authorization provenance'); END""")
         connection.execute("PRAGMA user_version = 4")
 
+    @staticmethod
+    def _schema_v5(connection):
+        connection.execute("""CREATE TABLE conversation_episodes (
+            id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            start_sequence INTEGER NOT NULL CHECK(start_sequence >= 0),
+            end_sequence INTEGER NOT NULL CHECK(end_sequence >= start_sequence),
+            summary TEXT NOT NULL CHECK(length(trim(summary)) > 0),
+            created_at TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            UNIQUE(conversation_id, start_sequence),
+            UNIQUE(conversation_id, end_sequence))""")
+        connection.execute(
+            "CREATE INDEX episode_chronological ON conversation_episodes(conversation_id,start_sequence,end_sequence)"
+        )
+        connection.execute("""CREATE TRIGGER episode_ranges_do_not_overlap BEFORE INSERT ON conversation_episodes
+            WHEN EXISTS (SELECT 1 FROM conversation_episodes
+                WHERE conversation_id=NEW.conversation_id
+                  AND NOT(end_sequence < NEW.start_sequence OR start_sequence > NEW.end_sequence))
+            BEGIN SELECT RAISE(ABORT,'episode ranges cannot overlap'); END""")
+        connection.execute("PRAGMA user_version = 5")
+
     def initialize(self):
         # Individual DDL statements remain inside BEGIN IMMEDIATE; executescript commits implicitly.
         with self.connect() as connection:
@@ -233,6 +256,9 @@ class ConversationStore:
                     version = 3
                 if version < 4:
                     self._schema_v4(connection)
+                    version = 4
+                if version < 5:
+                    self._schema_v5(connection)
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -323,6 +349,118 @@ class ConversationStore:
         return list(
             reversed([{"role": r["role"], "content": r["content"]} for r in rows])
         )
+
+    def next_eligible_episode(self, episode_size=24, recent_window=12, exclude=()):
+        """Return the earliest complete, aged range for one conversation."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT id,next_sequence FROM conversations ORDER BY id"
+            ).fetchall()
+            for conversation in rows:
+                if conversation["id"] in exclude:
+                    continue
+                prior = connection.execute(
+                    "SELECT start_sequence,end_sequence FROM conversation_episodes WHERE conversation_id=? ORDER BY start_sequence",
+                    (conversation["id"],),
+                ).fetchall()
+                start = prior[-1]["end_sequence"] + 1 if prior else 0
+                end = start + episode_size - 1
+                if end > conversation["next_sequence"] - recent_window - 1:
+                    continue
+                messages = connection.execute(
+                    "SELECT sequence,role,content FROM messages WHERE conversation_id=? AND sequence BETWEEN ? AND ? ORDER BY sequence",
+                    (conversation["id"], start, end),
+                ).fetchall()
+                if (
+                    len(messages) != episode_size
+                    or messages[0]["sequence"] != start
+                    or messages[-1]["sequence"] != end
+                ):
+                    continue
+                transcript = "\n".join(
+                    f"{row['role'].capitalize()}: {row['content']}" for row in messages
+                )
+                return {
+                    "conversation_id": conversation["id"],
+                    "start_sequence": start,
+                    "end_sequence": end,
+                    "transcript": transcript,
+                }
+        return None
+
+    def save_episode(
+        self,
+        conversation_id,
+        start_sequence,
+        end_sequence,
+        summary,
+        model_name,
+        prompt_version,
+    ):
+        """Atomically persist an episode, rejecting overlapping ranges."""
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                overlap = connection.execute(
+                    "SELECT 1 FROM conversation_episodes WHERE conversation_id=? AND NOT(end_sequence < ? OR start_sequence > ?) LIMIT 1",
+                    (conversation_id, start_sequence, end_sequence),
+                ).fetchone()
+                if overlap:
+                    raise StorageError("Episode range overlaps an existing episode")
+                connection.execute(
+                    "INSERT INTO conversation_episodes(conversation_id,start_sequence,end_sequence,summary,created_at,model_name,prompt_version) VALUES(?,?,?,?,?,?,?)",
+                    (
+                        conversation_id,
+                        start_sequence,
+                        end_sequence,
+                        summary,
+                        self._timestamp(),
+                        model_name,
+                        prompt_version,
+                    ),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+    def episode_context(self, conversation_id, char_budget=3600):
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT start_sequence,end_sequence,summary FROM conversation_episodes WHERE conversation_id=? ORDER BY start_sequence DESC",
+                (conversation_id,),
+            ).fetchall()
+        selected = []
+        used = 0
+        for row in rows:
+            item = f"Episode ({row['start_sequence']}–{row['end_sequence']}): {row['summary']}"
+            if used + len(item) > char_budget:
+                break
+            selected.append((row["start_sequence"], item))
+            used += len(item)
+        selected.sort()
+        return [item for _, item in selected]
+
+    def unsummarized_older_context(self, conversation_id, limit=12):
+        """A small bridge for old history not yet covered by a completed episode."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(MAX(end_sequence),-1) FROM conversation_episodes WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()
+            oldest_covered = row[0]
+            latest = connection.execute(
+                "SELECT next_sequence FROM conversations WHERE id=?", (conversation_id,)
+            ).fetchone()[0]
+            lower = max(oldest_covered + 1, latest - 24)
+            upper = latest - 12
+            if upper < lower:
+                return []
+            rows = connection.execute(
+                "SELECT role,content FROM messages WHERE conversation_id=? AND sequence BETWEEN ? AND ? ORDER BY sequence LIMIT ?",
+                (conversation_id, lower, upper, limit),
+            ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in rows]
 
     def christmas_wishes(self, conversation_id: int, season_year: int) -> list[dict]:
         with self.connect() as connection:

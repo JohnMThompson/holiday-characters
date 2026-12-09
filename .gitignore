@@ -13,6 +13,7 @@ __pycache__/
 data/
 evaluation-reports/
 evaluations/output/
+evaluations/episodic-memory-results.json
 *.db
 *.sqlite*
 *.log
