@@ -26,7 +26,7 @@
     </section>
     <section>
       <h2>Retention, backups, and requests</h2>
-      <p>Conversation history is retained in the live database until explicitly deleted; no fixed retention period is specified. The existing deployment process creates database backups and stages them for the operator's nightly Restic backup arrangement. Deleting live application data does not immediately remove historical backup copies, and it does not delete information held in Twilio or carrier systems.</p>
+      <p>Conversation history is retained in the live database until explicitly deleted; no fixed retention period is specified. The operator's existing backup process creates validated database snapshots and includes them in encrypted off-host Restic backups. Deleting live application data does not immediately remove historical backup copies, and it does not delete information held in Twilio or carrier systems.</p>
       <p>To request access to or deletion of your application data, contact operator John Thompson at <a href="mailto:info@corvidanalytics.com">info@corvidanalytics.com</a>. The application currently supports local administrative deletion of a participant's persistent conversation data; it does not expose a participant-facing access or deletion function.</p>
     </section>
     <section>
