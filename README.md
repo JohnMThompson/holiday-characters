@@ -36,6 +36,10 @@ docker compose exec app python -m holiday_characters.console characters/santa
 
 Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Pileated polls published stable GitHub releases; merges alone do not deploy. See [Pileated deployment](docs/deployment.md) for installation, recovery, and production validation. HTTP health checks do not verify Ollama inference; test inference separately.
 
+## SMS foundation (v0.4.0)
+
+SMS transport is disabled by default. Set `SMS_ENABLED=true` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID`, and `TWILIO_WEBHOOK_BASE_URL`; see `.env.example` for placeholder values. The API key pair authenticates outbound messages. The Auth Token validates inbound webhook signatures. Configure the Twilio webhook to `POST /webhooks/twilio/sms` at the public base URL. The configured URL is used for signature validation behind reverse proxies. Valid inbound requests are parsed and acknowledged with empty TwiML; message content is not logged or passed to the conversation engine. This phase does not implement enrollment, consent persistence, conversational replies, or proactive messaging.
+
 See [Santa manual validation](docs/santa-validation.md) for conversation checks and limitations of preliminary lexical output validation. The starter filter is not comprehensive content moderation.
 
 ## Character evaluation
