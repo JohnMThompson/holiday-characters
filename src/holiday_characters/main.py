@@ -56,7 +56,10 @@ async def incoming_sms(request: Request) -> Response:
     public_url = config.webhook_base_url.rstrip("/") + "/webhooks/twilio/sms"
     if not signature_is_valid(public_url, params, signature, config.auth_token):
         return Response(status_code=403)
-    parse_inbound_message(params)
+    try:
+        parse_inbound_message(params)
+    except ValueError:
+        return Response(status_code=400)
     return Response(
         content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
         media_type="application/xml",

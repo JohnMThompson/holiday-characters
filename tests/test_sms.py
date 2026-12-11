@@ -88,6 +88,21 @@ def test_webhook_valid_signature_uses_public_url(monkeypatch):
     )
 
 
+def test_webhook_invalid_media_count_returns_bad_request(monkeypatch):
+    from twilio.request_validator import RequestValidator
+
+    config = env_config(monkeypatch)
+    data = {"MessageSid": "SM123", "Body": "hello", "NumMedia": "invalid"}
+    url = config.webhook_base_url + "/webhooks/twilio/sms"
+    signature = RequestValidator(config.auth_token).compute_signature(url, data)
+    response = TestClient(main.app).post(
+        "/webhooks/twilio/sms",
+        data=data,
+        headers={"X-Twilio-Signature": signature},
+    )
+    assert response.status_code == 400
+
+
 def test_webhook_invalid_and_missing_signatures_rejected(monkeypatch):
     env_config(monkeypatch)
     client = TestClient(main.app)
