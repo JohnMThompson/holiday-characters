@@ -35,7 +35,7 @@ def test_fresh_database_and_idempotent_initialization(tmp_path):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert {
             r[0]
             for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
