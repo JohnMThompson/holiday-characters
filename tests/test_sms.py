@@ -1,6 +1,36 @@
-from fastapi.testclient import TestClient
+import asyncio
+from urllib.parse import urlencode
+
+from starlette.requests import Request
 
 from holiday_characters import main, sms
+
+
+def invoke(data, signature=None):
+    body = urlencode(data).encode()
+    headers = [(b"content-type", b"application/x-www-form-urlencoded")]
+    if signature:
+        headers.append((b"x-twilio-signature", signature.encode()))
+    request = Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "https",
+            "path": "/webhooks/twilio/sms",
+            "raw_path": b"/webhooks/twilio/sms",
+            "query_string": b"",
+            "headers": headers,
+            "server": ("sms.example.test", 443),
+            "client": ("127.0.0.1", 1),
+            "root_path": "",
+        },
+        receive=lambda: asyncio.sleep(
+            0, result={"type": "http.request", "body": body, "more_body": False}
+        ),
+    )
+    return asyncio.run(main.incoming_sms(request))
 
 
 def env_config(monkeypatch, **overrides):
@@ -12,6 +42,7 @@ def env_config(monkeypatch, **overrides):
         "TWILIO_AUTH_TOKEN": "token-placeholder",
         "TWILIO_MESSAGING_SERVICE_SID": "MG" + "c" * 32,
         "TWILIO_WEBHOOK_BASE_URL": "https://sms.example.test",
+        "SMS_ALLOWED_NUMBERS": "",
     }
     values.update(overrides)
     for key, value in values.items():
@@ -28,6 +59,7 @@ def test_sms_configuration_disabled_by_default(monkeypatch):
         "TWILIO_AUTH_TOKEN",
         "TWILIO_MESSAGING_SERVICE_SID",
         "TWILIO_WEBHOOK_BASE_URL",
+        "SMS_ALLOWED_NUMBERS",
     ):
         monkeypatch.delenv(name, raising=False)
     assert not sms.SMSConfig.from_env().enabled
@@ -68,7 +100,9 @@ def test_webhook_valid_signature_uses_public_url(monkeypatch):
 
     config = env_config(monkeypatch)
     data = {
-        "MessageSid": "SM123",
+        "AccountSid": config.account_sid,
+        "MessagingServiceSid": config.messaging_service_sid,
+        "MessageSid": "SM" + "1" * 32,
         "From": "+15550000000",
         "To": "+15551111111",
         "Body": "hello",
@@ -76,15 +110,11 @@ def test_webhook_valid_signature_uses_public_url(monkeypatch):
     }
     url = config.webhook_base_url + "/webhooks/twilio/sms"
     signature = RequestValidator(config.auth_token).compute_signature(url, data)
-    client = TestClient(main.app)
-    response = client.post(
-        "/webhooks/twilio/sms",
-        data=data,
-        headers={"X-Twilio-Signature": signature},
-    )
+    response = invoke(data, signature)
     assert response.status_code == 200
     assert (
-        response.text == '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
+        response.body.decode()
+        == '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
     )
 
 
@@ -95,32 +125,20 @@ def test_webhook_invalid_media_count_returns_bad_request(monkeypatch):
     data = {"MessageSid": "SM123", "Body": "hello", "NumMedia": "invalid"}
     url = config.webhook_base_url + "/webhooks/twilio/sms"
     signature = RequestValidator(config.auth_token).compute_signature(url, data)
-    response = TestClient(main.app).post(
-        "/webhooks/twilio/sms",
-        data=data,
-        headers={"X-Twilio-Signature": signature},
-    )
+    response = invoke(data, signature)
     assert response.status_code == 400
 
 
 def test_webhook_invalid_and_missing_signatures_rejected(monkeypatch):
     env_config(monkeypatch)
-    client = TestClient(main.app)
     data = {"MessageSid": "SM123", "Body": "secret message"}
-    assert client.post("/webhooks/twilio/sms", data=data).status_code == 403
-    assert (
-        client.post(
-            "/webhooks/twilio/sms",
-            data=data,
-            headers={"X-Twilio-Signature": "invalid"},
-        ).status_code
-        == 403
-    )
+    assert invoke(data).status_code == 403
+    assert invoke(data, "invalid").status_code == 403
 
 
 def test_webhook_disabled(monkeypatch):
     monkeypatch.setenv("SMS_ENABLED", "false")
-    assert TestClient(main.app).post("/webhooks/twilio/sms").status_code == 404
+    assert invoke({}).status_code == 404
 
 
 def test_outbound_message_uses_api_key_and_messaging_service(monkeypatch):

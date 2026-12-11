@@ -177,8 +177,10 @@ def test_v4_migration_creates_episode_table_without_changing_messages(tmp_path):
     with store.connect() as db:
         db.execute("PRAGMA user_version=4")
         db.execute("DROP TABLE conversation_episodes")
+        db.execute("DROP TABLE sms_consent_events")
+        db.execute("DROP TABLE sms_consent")
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 4
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

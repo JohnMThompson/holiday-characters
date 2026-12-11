@@ -51,7 +51,7 @@ def test_migrate_v1_and_v2_idempotently(tmp_path, version):
     store.initialize()
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
