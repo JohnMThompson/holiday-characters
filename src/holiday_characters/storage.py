@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
     "preference",
@@ -278,6 +278,16 @@ class ConversationStore:
             BEGIN SELECT RAISE(ABORT,'episode ranges cannot overlap'); END""")
         connection.execute("PRAGMA user_version = 5")
 
+    @staticmethod
+    def _schema_v6(connection):
+        connection.execute("""CREATE TABLE sms_consent (
+            phone TEXT PRIMARY KEY, state TEXT NOT NULL CHECK(state IN ('pending','active','revoked','blocked')),
+            pending_at TEXT, expires_at TEXT, updated_at TEXT NOT NULL)""")
+        connection.execute("""CREATE TABLE sms_consent_events (
+            id INTEGER PRIMARY KEY, phone TEXT NOT NULL, event_type TEXT NOT NULL,
+            occurred_at TEXT NOT NULL, message_sid TEXT NOT NULL UNIQUE)""")
+        connection.execute("PRAGMA user_version = 6")
+
     def initialize(self):
         # Individual DDL statements remain inside BEGIN IMMEDIATE; executescript commits implicitly.
         with self.connect() as connection:
@@ -302,6 +312,9 @@ class ConversationStore:
                     version = 4
                 if version < 5:
                     self._schema_v5(connection)
+                    version = 5
+                if version < 6:
+                    self._schema_v6(connection)
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -313,6 +326,72 @@ class ConversationStore:
 
     def _timestamp(self):
         return self.clock().astimezone(timezone.utc).isoformat()
+
+    def sms_transition(
+        self, phone: str, sid: str, action: str, *, confirmation: str = ""
+    ) -> str:
+        """Atomically deduplicate a provider event and update minimal consent state."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if db.execute(
+                    "SELECT 1 FROM sms_consent_events WHERE message_sid=?", (sid,)
+                ).fetchone():
+                    db.commit()
+                    return "duplicate"
+                row = db.execute(
+                    "SELECT state,pending_at,expires_at FROM sms_consent WHERE phone=?",
+                    (phone,),
+                ).fetchone()
+                state = row["state"] if row else "revoked"
+                result = "none"
+                if action == "join":
+                    if state not in {"active", "blocked"}:
+                        db.execute(
+                            "INSERT INTO sms_consent(phone,state,pending_at,expires_at,updated_at) VALUES(?,'pending',?,?,?) ON CONFLICT(phone) DO UPDATE SET state='pending',pending_at=excluded.pending_at,expires_at=excluded.expires_at,updated_at=excluded.updated_at",
+                            (phone, now, confirmation, now),
+                        )
+                        result = "join"
+                elif (
+                    action == "yes"
+                    and row
+                    and state == "pending"
+                    and row["expires_at"]
+                    and row["expires_at"] >= now
+                ):
+                    db.execute(
+                        "UPDATE sms_consent SET state='active',pending_at=NULL,expires_at=NULL,updated_at=? WHERE phone=?",
+                        (now, phone),
+                    )
+                    result = "yes"
+                elif action == "stop":
+                    db.execute(
+                        "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
+                        (phone, now),
+                    )
+                    result = "stop"
+                elif action == "provider_stop":
+                    db.execute(
+                        "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'blocked',?) ON CONFLICT(phone) DO UPDATE SET state='blocked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
+                        (phone, now),
+                    )
+                elif (
+                    action in {"provider_start", "start"} and row and state == "blocked"
+                ):
+                    db.execute(
+                        "UPDATE sms_consent SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=? WHERE phone=?",
+                        (now, phone),
+                    )
+                db.execute(
+                    "INSERT INTO sms_consent_events(phone,event_type,occurred_at,message_sid) VALUES(?,?,?,?)",
+                    (phone, action, now, sid),
+                )
+                db.commit()
+                return result
+            except Exception:
+                db.rollback()
+                raise
 
     def open_conversation(
         self, user_id: str, character_id: str
@@ -365,6 +444,31 @@ class ConversationStore:
             ),
             row["next_sequence"],
         )
+
+    def sms_is_eligible(self, phone: str, allowlist: tuple[str, ...]) -> bool:
+        """Require current operator authorization and persisted active consent."""
+        if phone not in allowlist:
+            return False
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT state FROM sms_consent WHERE phone=?", (phone,)
+            ).fetchone()
+        return bool(row and row["state"] == "active")
+
+    def revoke_sms_consent(self, phone: str) -> None:
+        """Locally revoke consent before removing/re-adding an allowlist entry."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
+                    (phone, now),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
 
     def next_sequence(self, conversation_id: int) -> int:
         with self.connect() as connection:

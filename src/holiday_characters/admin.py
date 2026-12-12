@@ -58,12 +58,21 @@ def status(path: Path) -> int:
             "memories",
             "pending_operations",
             "conversation_episodes",
+            "sms_consent",
+            "sms_consent_events",
         ):
             try:
                 count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             except sqlite3.OperationalError:
                 count = 0
             print(f"{table}: {count}")
+        try:
+            for state, count in db.execute(
+                "SELECT state,COUNT(*) FROM sms_consent GROUP BY state ORDER BY state"
+            ):
+                print(f"sms consent {state}: {count}")
+        except sqlite3.OperationalError:
+            pass
         if foreign_keys:
             print("Foreign key check details:")
             for violation in foreign_keys:
@@ -75,6 +84,17 @@ def initialize(path: Path) -> int:
     store = ConversationStore(path)
     store.initialize()
     print(f"Database initialized or migrated: {store.path}")
+    return 0
+
+
+def revoke_sms(path: Path, phone: str, confirmed: bool) -> int:
+    if not confirmed:
+        raise ValueError("SMS revocation requires exact phone confirmation")
+    from holiday_characters.storage import ConversationStore
+
+    store = ConversationStore(path)
+    store.revoke_sms_consent(phone)
+    print("SMS consent revoked.")
     return 0
 
 
@@ -203,6 +223,13 @@ def main(argv=None) -> int:
     delete_parser.add_argument(
         "--confirm-user", required=True, help="Must exactly match user_id"
     )
+    revoke_parser = commands.add_parser(
+        "revoke-sms", help="Locally revoke a participant's SMS consent"
+    )
+    revoke_parser.add_argument("phone", help="Canonical E.164 participant number")
+    revoke_parser.add_argument(
+        "--confirm-phone", required=True, help="Must exactly match phone"
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
@@ -213,6 +240,10 @@ def main(argv=None) -> int:
             return backup(args.database, args.destination)
         if args.command == "users":
             return users(args.database)
+        if args.command == "revoke-sms":
+            return revoke_sms(
+                args.database, args.phone, args.confirm_phone == args.phone
+            )
         return delete_user(
             args.database, args.user_id, args.confirm_user == args.user_id
         )

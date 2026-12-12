@@ -37,9 +37,9 @@ def op(**kwargs):
     return json.dumps({"operations": [kwargs]})
 
 
-def test_schema_v5_and_bounded_history(store):
+def test_schema_v6_and_bounded_history(store):
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
     char = load_character(Path("characters/test"))
     session = Conversation(char, Fake(["{}"]) if False else Fake([]), store, "u")
     assert session.history == []

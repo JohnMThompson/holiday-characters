@@ -1,7 +1,8 @@
 """SMS configuration and Twilio transport, independent of character logic."""
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from twilio.base.exceptions import TwilioException
@@ -16,12 +17,14 @@ class SMSConfigurationError(ValueError):
 @dataclass(frozen=True)
 class SMSConfig:
     enabled: bool = False
-    account_sid: str = ""
-    api_key_sid: str = ""
-    api_key_secret: str = ""
-    auth_token: str = ""
-    messaging_service_sid: str = ""
+    account_sid: str = field(default="", repr=False)
+    api_key_sid: str = field(default="", repr=False)
+    api_key_secret: str = field(default="", repr=False)
+    auth_token: str = field(default="", repr=False)
+    messaging_service_sid: str = field(default="", repr=False)
     webhook_base_url: str = ""
+    allowed_numbers: tuple[str, ...] = field(default=(), repr=False)
+    allowed_numbers_configured: bool = False
 
     @classmethod
     def from_env(cls) -> "SMSConfig":
@@ -31,6 +34,12 @@ class SMSConfig:
             "yes",
             "on",
         }
+        raw_allowed = os.getenv("SMS_ALLOWED_NUMBERS", "")
+        allowed = (
+            tuple(value.strip() for value in raw_allowed.split(","))
+            if raw_allowed.strip()
+            else ()
+        )
         config = cls(
             enabled=enabled,
             account_sid=os.getenv("TWILIO_ACCOUNT_SID", "").strip(),
@@ -39,6 +48,8 @@ class SMSConfig:
             auth_token=os.getenv("TWILIO_AUTH_TOKEN", "").strip(),
             messaging_service_sid=os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip(),
             webhook_base_url=os.getenv("TWILIO_WEBHOOK_BASE_URL", "").strip(),
+            allowed_numbers=allowed,
+            allowed_numbers_configured="SMS_ALLOWED_NUMBERS" in os.environ,
         )
         config.validate()
         return config
@@ -46,6 +57,22 @@ class SMSConfig:
     def validate(self) -> None:
         if not self.enabled:
             return
+        if (
+            not self.allowed_numbers_configured
+            and "SMS_ALLOWED_NUMBERS" not in os.environ
+        ):
+            raise SMSConfigurationError("SMS_ALLOWED_NUMBERS must be configured")
+        if (
+            len(self.allowed_numbers) > 5
+            or len(set(self.allowed_numbers)) != len(self.allowed_numbers)
+            or any(not number for number in self.allowed_numbers)
+            or any(
+                not re.fullmatch(r"\+[1-9][0-9]{7,14}", n) for n in self.allowed_numbers
+            )
+        ):
+            raise SMSConfigurationError(
+                "SMS_ALLOWED_NUMBERS must contain at most five unique E.164 numbers"
+            )
         missing = [
             name
             for name, value in (
@@ -62,6 +89,14 @@ class SMSConfig:
             raise SMSConfigurationError(
                 "SMS is enabled but required configuration is missing: "
                 + ", ".join(missing)
+            )
+        if (
+            not re.fullmatch(r"AC[0-9a-fA-F]{32}", self.account_sid)
+            or not re.fullmatch(r"SK[0-9a-fA-F]{32}", self.api_key_sid)
+            or not re.fullmatch(r"MG[0-9a-fA-F]{32}", self.messaging_service_sid)
+        ):
+            raise SMSConfigurationError(
+                "Twilio account or routing identity is malformed"
             )
 
 

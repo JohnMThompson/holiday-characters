@@ -188,7 +188,7 @@ def test_explicit_init_creates_schema_and_concurrent_initialization_is_safe(
         results = list(executor.map(lambda _: admin.initialize(database), range(2)))
     assert results == [0, 0]
     with sqlite3.connect(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -219,3 +219,18 @@ def test_private_database_and_backup_files_without_global_permission_side_effect
         assert app_directory.stat().st_mode & 0o777 == 0o700
     finally:
         os.umask(old_umask)
+
+
+def test_sms_admin_status_and_confirmed_local_revocation(tmp_path, capsys):
+    database = tmp_path / "sms-admin.db"
+    store = make_store(database)
+    store.sms_transition("+15551234567", "SM" + "1" * 32, "join", confirmation="later")
+    assert admin.status(database) == 0
+    status_output = capsys.readouterr().out
+    assert "sms_consent: 1" in status_output
+    assert "sms consent pending: 1" in status_output
+    with pytest.raises(ValueError, match="confirmation"):
+        admin.revoke_sms(database, "+15551234567", False)
+    assert admin.revoke_sms(database, "+15551234567", True) == 0
+    assert "15551234567" not in capsys.readouterr().out
+    assert not store.sms_is_eligible("+15551234567", ("+15551234567",))
