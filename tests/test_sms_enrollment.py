@@ -3,9 +3,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+import httpx
 from starlette.requests import Request
+from twilio.request_validator import RequestValidator
 
-from holiday_characters import main
+from holiday_characters import admin, main
 from holiday_characters.sms import SMSConfig, SMSConfigurationError
 from holiday_characters.storage import ConversationStore
 
@@ -120,6 +122,73 @@ def test_malformed_twilio_identity_rejected(monkeypatch, tmp_path):
         SMSConfig.from_env()
 
 
+def test_http_signature_verified_join_yes_stop_journey(tmp_path, monkeypatch):
+    path = tmp_path / "real-http.db"
+    configured(monkeypatch, path)
+    webhook_url = "https://sms.example.test/webhooks/twilio/sms"
+    validator = RequestValidator("auth-token")
+
+    async def journey():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app),
+            base_url="https://sms.example.test",
+        ) as client:
+
+            async def send(body, sid, *, signature=None, **extras):
+                data = {
+                    "AccountSid": ACCOUNT,
+                    "MessagingServiceSid": SERVICE,
+                    "MessageSid": sid,
+                    "From": PHONE,
+                    "To": "+15550000000",
+                    "Body": body,
+                    "NumMedia": "0",
+                    **extras,
+                }
+                signed = signature or validator.compute_signature(webhook_url, data)
+                return await client.post(
+                    "/webhooks/twilio/sms",
+                    data=data,
+                    headers={"X-Twilio-Signature": signed},
+                )
+
+            rejected_join = await send(
+                "JOIN", "SM" + "a" * 32, signature="invalid-signature"
+            )
+            assert rejected_join.status_code == 403
+            assert state(path) is None
+
+            join = await send("JOIN", "SM" + "b" * 32)
+            assert join.status_code == 200 and "Reply YES" in join.text
+            rejected_yes = await send(
+                "YES", "SM" + "c" * 32, signature="invalid-signature"
+            )
+            assert rejected_yes.status_code == 403 and state(path) == "pending"
+            yes = await send("YES", "SM" + "d" * 32)
+            assert yes.status_code == 200 and "You are enrolled" in yes.text
+            assert state(path) == "active"
+            rejected_stop = await send(
+                "STOP", "SM" + "e" * 32, signature="invalid-signature"
+            )
+            assert rejected_stop.status_code == 403 and state(path) == "active"
+            stop = await send("STOP", "SM" + "f" * 32)
+            assert stop.status_code == 200 and "<Message>" not in stop.text
+            assert state(path) == "revoked"
+            provider_stop = await send("JOIN", "SM" + "7" * 32, OptOutType="STOP")
+            assert provider_stop.status_code == 200 and state(path) == "blocked"
+            ordinary_start = await send("START", "SM" + "8" * 32)
+            assert ordinary_start.status_code == 200 and state(path) == "blocked"
+            provider_start = await send("JOIN", "SM" + "9" * 32, OptOutType="START")
+            assert provider_start.status_code == 200 and state(path) == "revoked"
+            fresh_join = await send("JOIN", "SM" + "c" * 32)
+            fresh_yes = await send("YES", "SM" + "e" * 32)
+            assert "Reply YES" in fresh_join.text
+            assert "You are enrolled" in fresh_yes.text
+            assert state(path) == "active"
+
+    asyncio.run(journey())
+
+
 def test_join_yes_duplicate_and_restart_persisted(tmp_path, monkeypatch):
     path = tmp_path / "sms.db"
     configured(monkeypatch, path)
@@ -194,6 +263,37 @@ def test_expiry_stop_start_help_and_provider_optout_authority(tmp_path, monkeypa
     assert state(path) == "pending"
 
 
+def test_provider_block_survives_stop_and_admin_revoke_until_provider_start(
+    tmp_path,
+):
+    path = tmp_path / "blocked.db"
+    store = ConversationStore(path)
+    store.initialize()
+    assert store.sms_transition(PHONE, "SM" + "1" * 32, "provider_stop") == "none"
+    assert state(path) == "blocked"
+    assert store.sms_transition(PHONE, "SM" + "2" * 32, "stop") == "stop"
+    assert state(path) == "blocked"
+    store.revoke_sms_consent(PHONE)
+    assert state(path) == "blocked"
+    assert admin.revoke_sms(path, PHONE, True) == 0
+    assert state(path) == "blocked"
+    assert (
+        store.sms_transition(PHONE, "SM" + "3" * 32, "join", confirmation="later")
+        == "none"
+    )
+    assert store.sms_transition(PHONE, "SM" + "4" * 32, "yes") == "none"
+    assert store.sms_transition(PHONE, "SM" + "5" * 32, "start") == "none"
+    assert state(path) == "blocked"
+    assert store.sms_transition(PHONE, "SM" + "6" * 32, "provider_start") == "none"
+    assert state(path) == "revoked"
+    assert (
+        store.sms_transition(PHONE, "SM" + "7" * 32, "join", confirmation="later")
+        == "join"
+    )
+    assert store.sms_transition(PHONE, "SM" + "8" * 32, "yes") == "yes"
+    assert state(path) == "active"
+
+
 def test_stop_synonyms_revoke_and_removed_number_revocation(tmp_path, monkeypatch):
     path = tmp_path / "sms.db"
     configured(monkeypatch, path, allowlist="")
@@ -201,6 +301,45 @@ def test_stop_synonyms_revoke_and_removed_number_revocation(tmp_path, monkeypatc
     assert "<Message>" not in response.text
     assert state(path) == "revoked"
     assert not ConversationStore(path).sms_is_eligible(PHONE, (PHONE,))
+
+
+def test_media_does_not_enroll_and_compliance_optout_still_applies(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "media.db"
+    configured(monkeypatch, path)
+    mms_join = post(monkeypatch, body="JOIN", NumMedia="1", MediaUrl0="https://media")
+    assert mms_join.status_code == 200
+    assert "<Message>" not in mms_join.text
+    assert state(path) is None
+    oversized = post(monkeypatch, body="JOIN", NumMedia="1000000")
+    assert oversized.status_code == 400
+    assert state(path) is None
+    provider_stop = post(
+        monkeypatch,
+        body="JOIN",
+        sid="SM" + "9" * 32,
+        NumMedia="1000000",
+        OptOutType="STOP",
+    )
+    assert provider_stop.status_code == 200
+    assert state(path) == "blocked"
+
+
+def test_invalid_admin_phone_does_not_create_consent(tmp_path):
+    import pytest
+
+    path = tmp_path / "invalid-admin.db"
+    store = ConversationStore(path)
+    store.initialize()
+    with pytest.raises(ValueError, match="canonical E.164"):
+        admin.revoke_sms(path, "not-a-phone", True)
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM sms_consent").fetchone()[0] == 0
+    with pytest.raises(ValueError, match="exact phone confirmation"):
+        admin.revoke_sms(path, PHONE, False)
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM sms_consent").fetchone()[0] == 0
 
 
 def test_bad_identity_duplicate_fields_and_schema5_migration(tmp_path, monkeypatch):

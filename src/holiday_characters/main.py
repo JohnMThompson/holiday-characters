@@ -8,10 +8,16 @@ from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Request, Response
 
-from holiday_characters.sms import SMSConfig, SMSConfigurationError, signature_is_valid
+from holiday_characters.sms import (
+    SMSConfig,
+    SMSConfigurationError,
+    is_canonical_e164,
+    signature_is_valid,
+)
 from holiday_characters.storage import ConversationStore, StorageError
 
 app = FastAPI(title="Holiday Characters")
+MAX_SMS_MEDIA_COUNT = 10
 
 
 @app.get("/health")
@@ -81,25 +87,20 @@ async def incoming_sms(request: Request) -> Response:
         return Response(status_code=400)
     if (
         not re.fullmatch(r"SM[0-9a-fA-F]{32}", message.message_sid)
-        or not re.fullmatch(r"\+[1-9][0-9]{7,14}", message.sender)
-        or not re.fullmatch(r"\+[1-9][0-9]{7,14}", message.recipient)
+        or not is_canonical_e164(message.sender)
+        or not is_canonical_e164(message.recipient)
         or message.media_count < 0
         or params.get("AccountSid") != config.account_sid
         or params.get("MessagingServiceSid") != config.messaging_service_sid
     ):
         return Response(status_code=400)
-    media_indexes = sorted(
-        int(match.group(1))
-        for key in params
-        if (match := re.fullmatch(r"MediaUrl([0-9]+)", key))
-    )
-    if media_indexes != list(range(message.media_count)):
-        return Response(status_code=400)
     if message.opt_out_type:
-        provider_action = message.opt_out_type.upper()
-        command = {"STOP": "provider_stop", "START": "provider_start"}.get(
-            provider_action, "provider"
-        )
+        provider_action = message.opt_out_type.strip().upper()
+        command = {
+            "STOP": "provider_stop",
+            "START": "provider_start",
+            "HELP": "provider_help",
+        }.get(provider_action, "provider")
         response = ""
     else:
         command = message.body.strip().upper()
@@ -127,6 +128,30 @@ async def incoming_sms(request: Request) -> Response:
             else "other"
         )
         response = ""
+    provider_compliance_event = command in {
+        "provider_stop",
+        "provider_start",
+        "provider_help",
+        "stop",
+        "start",
+        "help",
+    }
+    if not provider_compliance_event:
+        if message.media_count > MAX_SMS_MEDIA_COUNT:
+            return Response(status_code=400)
+        media_indexes = sorted(
+            int(match.group(1))
+            for key in params
+            if (match := re.fullmatch(r"MediaUrl([0-9]+)", key))
+        )
+        if len(media_indexes) != message.media_count or any(
+            index != position for position, index in enumerate(media_indexes)
+        ):
+            return Response(status_code=400)
+        # MMS is unsupported in this enrollment flow; only compliance keywords
+        # and signed provider events may act on a message containing media.
+        if message.media_count and command in {"join", "yes"}:
+            command = "other"
     # Revoke remains available to numbers removed from the operator allowlist.
     if message.sender not in config.allowed_numbers and command not in {
         "stop",

@@ -7,6 +7,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from holiday_characters.sms import is_canonical_e164
+
 SCHEMA_VERSION = 6
 MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
@@ -366,19 +368,18 @@ class ConversationStore:
                     )
                     result = "yes"
                 elif action == "stop":
-                    db.execute(
-                        "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
-                        (phone, now),
-                    )
+                    if state != "blocked":
+                        db.execute(
+                            "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
+                            (phone, now),
+                        )
                     result = "stop"
                 elif action == "provider_stop":
                     db.execute(
                         "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'blocked',?) ON CONFLICT(phone) DO UPDATE SET state='blocked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
                         (phone, now),
                     )
-                elif (
-                    action in {"provider_start", "start"} and row and state == "blocked"
-                ):
+                elif action == "provider_start" and row and state == "blocked":
                     db.execute(
                         "UPDATE sms_consent SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=? WHERE phone=?",
                         (now, phone),
@@ -457,10 +458,18 @@ class ConversationStore:
 
     def revoke_sms_consent(self, phone: str) -> None:
         """Locally revoke consent before removing/re-adding an allowlist entry."""
+        if not is_canonical_e164(phone):
+            raise ValueError("SMS revocation requires a canonical E.164 number")
         now = self._timestamp()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                row = db.execute(
+                    "SELECT state FROM sms_consent WHERE phone=?", (phone,)
+                ).fetchone()
+                if row and row["state"] == "blocked":
+                    db.commit()
+                    return
                 db.execute(
                     "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
                     (phone, now),
