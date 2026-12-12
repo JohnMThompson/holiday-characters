@@ -88,6 +88,10 @@ def initialize(path: Path) -> int:
 
 
 def revoke_sms(path: Path, phone: str, confirmed: bool) -> int:
+    from holiday_characters.sms import is_canonical_e164
+
+    if not is_canonical_e164(phone):
+        raise ValueError("SMS revocation requires a canonical E.164 number")
     if not confirmed:
         raise ValueError("SMS revocation requires exact phone confirmation")
     from holiday_characters.storage import ConversationStore

@@ -9,6 +9,13 @@ from twilio.base.exceptions import TwilioException
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 
+_E164_PATTERN = re.compile(r"\+[1-9][0-9]{7,14}")
+
+
+def is_canonical_e164(value: str) -> bool:
+    """Return whether value uses the canonical E.164 textual form."""
+    return bool(_E164_PATTERN.fullmatch(value))
+
 
 class SMSConfigurationError(ValueError):
     """SMS is enabled but its required configuration is incomplete."""
@@ -66,9 +73,7 @@ class SMSConfig:
             len(self.allowed_numbers) > 5
             or len(set(self.allowed_numbers)) != len(self.allowed_numbers)
             or any(not number for number in self.allowed_numbers)
-            or any(
-                not re.fullmatch(r"\+[1-9][0-9]{7,14}", n) for n in self.allowed_numbers
-            )
+            or any(not is_canonical_e164(number) for number in self.allowed_numbers)
         ):
             raise SMSConfigurationError(
                 "SMS_ALLOWED_NUMBERS must contain at most five unique E.164 numbers"
