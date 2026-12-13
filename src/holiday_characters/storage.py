@@ -9,7 +9,7 @@ from pathlib import Path
 
 from holiday_characters.sms import is_canonical_e164
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
     "preference",
@@ -290,6 +290,24 @@ class ConversationStore:
             occurred_at TEXT NOT NULL, message_sid TEXT NOT NULL UNIQUE)""")
         connection.execute("PRAGMA user_version = 6")
 
+    @staticmethod
+    def _schema_v7(connection):
+        """Add private SMS identities and a durable, single-worker message queue."""
+        connection.execute("""CREATE TABLE sms_identities (
+            phone TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+            consent_generation INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        connection.execute("""CREATE TABLE sms_jobs (
+            id INTEGER PRIMARY KEY, message_sid TEXT NOT NULL UNIQUE,
+            user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+            phone TEXT NOT NULL, consent_generation INTEGER NOT NULL,
+            body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 1600),
+            state TEXT NOT NULL CHECK(state IN ('queued','processing','ready','sending','submitted','failed','uncertain','cancelled')),
+            reply TEXT, provider_sid TEXT, provider_status TEXT, failure_kind TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        connection.execute("CREATE INDEX sms_jobs_queue ON sms_jobs(state,id)")
+        connection.execute("PRAGMA user_version = 7")
+
     def initialize(self):
         # Individual DDL statements remain inside BEGIN IMMEDIATE; executescript commits implicitly.
         with self.connect() as connection:
@@ -317,6 +335,9 @@ class ConversationStore:
                     version = 5
                 if version < 6:
                     self._schema_v6(connection)
+                    version = 6
+                if version < 7:
+                    self._schema_v7(connection)
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -368,6 +389,14 @@ class ConversationStore:
                     )
                     result = "yes"
                 elif action == "stop":
+                    db.execute(
+                        "UPDATE sms_identities SET consent_generation=consent_generation+1,updated_at=? WHERE phone=?",
+                        (now, phone),
+                    )
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE phone=? AND state IN ('queued','ready')",
+                        (now, phone),
+                    )
                     if state != "blocked":
                         db.execute(
                             "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
@@ -375,6 +404,14 @@ class ConversationStore:
                         )
                     result = "stop"
                 elif action == "provider_stop":
+                    db.execute(
+                        "UPDATE sms_identities SET consent_generation=consent_generation+1,updated_at=? WHERE phone=?",
+                        (now, phone),
+                    )
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE phone=? AND state IN ('queued','ready')",
+                        (now, phone),
+                    )
                     db.execute(
                         "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'blocked',?) ON CONFLICT(phone) DO UPDATE SET state='blocked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
                         (phone, now),
@@ -456,6 +493,249 @@ class ConversationStore:
             ).fetchone()
         return bool(row and row["state"] == "active")
 
+    def enqueue_sms(
+        self,
+        phone: str,
+        sid: str,
+        body: str,
+        allowlist: tuple[str, ...],
+        *,
+        max_pending=20,
+        max_body=1600,
+    ) -> str:
+        """Atomically map an enrolled phone and persist one eligible inbound turn."""
+        if not body or len(body) > max_body:
+            return "invalid"
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sms_jobs WHERE message_sid=?", (sid,)
+                    ).fetchone()
+                    or db.execute(
+                        "SELECT 1 FROM sms_consent_events WHERE message_sid=?", (sid,)
+                    ).fetchone()
+                ):
+                    db.commit()
+                    return "duplicate"
+                if (
+                    phone not in allowlist
+                    or not db.execute(
+                        "SELECT 1 FROM sms_consent WHERE phone=? AND state='active'",
+                        (phone,),
+                    ).fetchone()
+                ):
+                    db.commit()
+                    return "ineligible"
+                identity = db.execute(
+                    "SELECT user_id,consent_generation FROM sms_identities WHERE phone=?",
+                    (phone,),
+                ).fetchone()
+                if identity is None:
+                    user_id = str(uuid.uuid4())
+                    db.execute(
+                        "INSERT INTO users(id,created_at) VALUES(?,?)", (user_id, now)
+                    )
+                    db.execute(
+                        "INSERT INTO sms_identities(phone,user_id,consent_generation,created_at,updated_at) VALUES(?,?,0,?,?)",
+                        (phone, user_id, now, now),
+                    )
+                    generation = 0
+                else:
+                    user_id, generation = (
+                        identity["user_id"],
+                        identity["consent_generation"],
+                    )
+                count = db.execute(
+                    "SELECT COUNT(*) FROM sms_jobs WHERE state IN ('queued','processing','ready','sending')"
+                ).fetchone()[0]
+                if count >= max_pending:
+                    db.commit()
+                    return "full"
+                db.execute(
+                    "INSERT INTO sms_jobs(message_sid,user_id,phone,consent_generation,body,state,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?)",
+                    (sid, user_id, phone, generation, body, now, now),
+                )
+                db.execute(
+                    "INSERT INTO sms_consent_events(phone,event_type,occurred_at,message_sid) VALUES(?,?,?,?)",
+                    (phone, "inbound", now, sid),
+                )
+                db.commit()
+                return "queued"
+            except Exception:
+                db.rollback()
+                raise
+
+    def claim_sms_job(self):
+        """Claim one queued message; quarantine any crash-left processing/sending work."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "UPDATE sms_jobs SET state='uncertain',failure_kind='worker_restart',updated_at=? WHERE state IN ('processing','sending')",
+                (now,),
+            )
+            job = db.execute(
+                "SELECT * FROM sms_jobs WHERE state IN ('queued','ready') ORDER BY id LIMIT 1"
+            ).fetchone()
+            if not job:
+                db.commit()
+                return None
+            if job["state"] == "queued":
+                db.execute(
+                    "UPDATE sms_jobs SET state='processing',updated_at=? WHERE id=?",
+                    (now, job["id"]),
+                )
+            db.commit()
+            return dict(job)
+
+    def update_sms_job(self, job_id: int, state: str, **fields) -> None:
+        allowed = {"reply", "provider_sid", "provider_status", "failure_kind"}
+        if set(fields) - allowed:
+            raise ValueError("Invalid SMS job field")
+        values = {**fields, "state": state, "updated_at": self._timestamp()}
+        with self.connect() as db:
+            db.execute(
+                "UPDATE sms_jobs SET "
+                + ",".join(f"{key}=?" for key in values)
+                + " WHERE id=?",
+                (*values.values(), job_id),
+            )
+
+    def _sms_job_is_current(self, db, job_id, allowlist):
+        row = db.execute(
+            """SELECT j.state,j.phone,j.consent_generation,c.state AS consent_state,
+                      i.consent_generation AS current_generation
+               FROM sms_jobs j
+               JOIN sms_consent c ON c.phone=j.phone
+               JOIN sms_identities i ON i.phone=j.phone
+               WHERE j.id=?""",
+            (job_id,),
+        ).fetchone()
+        return bool(
+            row
+            and row["phone"] in allowlist
+            and row["consent_state"] == "active"
+            and row["consent_generation"] == row["current_generation"]
+        ), row
+
+    def mark_sms_ready(
+        self, job_id: int, reply: str, allowlist: tuple[str, ...]
+    ) -> bool:
+        """Persist inference only while the processing job still owns active consent."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current, row = self._sms_job_is_current(db, job_id, allowlist)
+            if not current or row["state"] != "processing":
+                if row and row["state"] == "processing":
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state='processing'",
+                        (now, job_id),
+                    )
+                db.commit()
+                return False
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='ready',reply=?,updated_at=? WHERE id=? AND state='processing'",
+                (reply, now, job_id),
+            )
+            db.commit()
+            return changed.rowcount == 1
+
+    def begin_sms_sending(
+        self, job_id: int, reply: str, allowlist: tuple[str, ...]
+    ) -> bool:
+        """Atomically fence consent and move a ready reply into sending."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current, row = self._sms_job_is_current(db, job_id, allowlist)
+            if not current or row["state"] != "ready":
+                if row and row["state"] == "ready":
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state='ready'",
+                        (now, job_id),
+                    )
+                db.commit()
+                return False
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='sending',reply=?,updated_at=? WHERE id=? AND state='ready'",
+                (reply, now, job_id),
+            )
+            db.commit()
+            return changed.rowcount == 1
+
+    def finish_sms_job(self, job_id: int, state: str, **fields) -> bool:
+        """Record send outcome only if the job is still in the expected sending state."""
+        if state not in {"submitted", "uncertain"}:
+            raise ValueError("Invalid SMS send outcome")
+        allowed = {"provider_sid", "provider_status", "failure_kind"}
+        if set(fields) - allowed:
+            raise ValueError("Invalid SMS job field")
+        values = {**fields, "state": state, "updated_at": self._timestamp()}
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET "
+                + ",".join(f"{key}=?" for key in values)
+                + " WHERE id=? AND state='sending'",
+                (*values.values(), job_id),
+            )
+            return changed.rowcount == 1
+
+    def fail_sms_job(self, job_id: int, expected_state: str, failure_kind: str) -> bool:
+        """Fail a job only from the state that encountered the error."""
+        if expected_state not in {"processing", "sending"}:
+            raise ValueError("Invalid expected SMS job state")
+        state = "failed" if expected_state == "processing" else "uncertain"
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET state=?,failure_kind=?,updated_at=? WHERE id=? AND state=?",
+                (state, failure_kind, self._timestamp(), job_id, expected_state),
+            )
+            return changed.rowcount == 1
+
+    def cancel_sms_job(self, job_id: int, expected_state: str) -> bool:
+        if expected_state not in {"processing", "ready"}:
+            raise ValueError("Invalid expected SMS job state")
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state=?",
+                (self._timestamp(), job_id, expected_state),
+            )
+            return changed.rowcount == 1
+
+    def sms_job_eligible(self, job: dict, allowlist: tuple[str, ...]) -> bool:
+        if job["phone"] not in allowlist:
+            return False
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT c.state,i.consent_generation FROM sms_consent c JOIN sms_identities i ON i.phone=c.phone WHERE c.phone=?",
+                (job["phone"],),
+            ).fetchone()
+        return bool(
+            row
+            and row["state"] == "active"
+            and row["consent_generation"] == job["consent_generation"]
+        )
+
+    def sms_identity_user(self, phone: str) -> str | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT user_id FROM sms_identities WHERE phone=?", (phone,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def sms_queue_status(self) -> dict[str, int]:
+        with self.connect() as db:
+            return {
+                row[0]: row[1]
+                for row in db.execute(
+                    "SELECT state,COUNT(*) FROM sms_jobs GROUP BY state"
+                )
+            }
+
     def revoke_sms_consent(self, phone: str) -> None:
         """Locally revoke consent before removing/re-adding an allowlist entry."""
         if not is_canonical_e164(phone):
@@ -473,6 +753,14 @@ class ConversationStore:
                 db.execute(
                     "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,'revoked',?) ON CONFLICT(phone) DO UPDATE SET state='revoked',pending_at=NULL,expires_at=NULL,updated_at=excluded.updated_at",
                     (phone, now),
+                )
+                db.execute(
+                    "UPDATE sms_identities SET consent_generation=consent_generation+1,updated_at=? WHERE phone=?",
+                    (now, phone),
+                )
+                db.execute(
+                    "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE phone=? AND state IN ('queued','ready')",
+                    (now, phone),
                 )
                 db.commit()
             except Exception:

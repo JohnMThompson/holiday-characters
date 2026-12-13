@@ -60,6 +60,8 @@ def status(path: Path) -> int:
             "conversation_episodes",
             "sms_consent",
             "sms_consent_events",
+            "sms_identities",
+            "sms_jobs",
         ):
             try:
                 count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
@@ -71,6 +73,13 @@ def status(path: Path) -> int:
                 "SELECT state,COUNT(*) FROM sms_consent GROUP BY state ORDER BY state"
             ):
                 print(f"sms consent {state}: {count}")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            for state, count in db.execute(
+                "SELECT state,COUNT(*) FROM sms_jobs GROUP BY state ORDER BY state"
+            ):
+                print(f"sms jobs {state}: {count}")
         except sqlite3.OperationalError:
             pass
         if foreign_keys:
@@ -171,6 +180,20 @@ def delete_user(path: Path, user_id: str, confirmed: bool) -> int:
                 db.rollback()
                 print("No matching user found; nothing deleted.")
                 return 1
+            phones = [
+                row[0]
+                for row in db.execute(
+                    "SELECT phone FROM sms_identities WHERE user_id=?", (user_id,)
+                )
+            ]
+            for phone in phones:
+                db.execute(
+                    "DELETE FROM sms_consent WHERE phone=? AND state!='blocked'",
+                    (phone,),
+                )
+                db.execute(
+                    "UPDATE sms_consent_events SET phone='' WHERE phone=?", (phone,)
+                )
             conversation_ids = [
                 row[0]
                 for row in db.execute(
@@ -194,6 +217,11 @@ def delete_user(path: Path, user_id: str, confirmed: bool) -> int:
                 )
                 db.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
             db.execute("DELETE FROM users WHERE id=?", (user_id,))
+            db.execute("DELETE FROM sms_identities WHERE user_id=?", (user_id,))
+            db.execute(
+                "UPDATE sms_jobs SET state='cancelled',body='',reply=NULL,user_id=NULL,updated_at=datetime('now') WHERE user_id=?",
+                (user_id,),
+            )
             db.commit()
         except Exception:
             db.rollback()

@@ -188,7 +188,7 @@ def test_explicit_init_creates_schema_and_concurrent_initialization_is_safe(
         results = list(executor.map(lambda _: admin.initialize(database), range(2)))
     assert results == [0, 0]
     with sqlite3.connect(database) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 

@@ -153,6 +153,8 @@ def test_outbound_message_uses_api_key_and_messaging_service(monkeypatch):
     class FakeClient:
         def __init__(self, username, password, account_sid):
             captured["auth"] = (username, password, account_sid)
+            self.http_client = type("HTTPClient", (), {"timeout": None})()
+            captured["http_client"] = self.http_client
             self.messages = Messages()
 
     monkeypatch.setattr(sms, "Client", FakeClient)
@@ -168,6 +170,7 @@ def test_outbound_message_uses_api_key_and_messaging_service(monkeypatch):
     assert captured["to"] == "+15551234567"
     assert captured["body"] == "hello"
     assert captured["messaging_service_sid"] == config.messaging_service_sid
+    assert captured["http_client"].timeout == 20
 
 
 def test_outbound_provider_error_is_sanitized(monkeypatch):
