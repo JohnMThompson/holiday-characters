@@ -76,6 +76,90 @@ def test_concurrent_consent_revocation_cannot_leave_an_eligible_job(tmp_path):
     assert not store.sms_is_eligible(PHONE, (PHONE,))
 
 
+def test_revocation_at_atomic_send_transition_cannot_call_sender(tmp_path):
+    from threading import Event, Thread
+
+    from holiday_characters.main import SMSConversationWorker
+
+    store = active_store(tmp_path / "send-boundary.db")
+    sid = "SM" + "c" * 32
+    assert store.enqueue_sms(PHONE, sid, "hello", (PHONE,)) == "queued"
+    queued = store.claim_sms_job()
+    store.update_sms_job(queued["id"], "ready", reply="A warm reply.")
+    transition_entered, allow_transition = Event(), Event()
+    original_transition = store.begin_sms_sending
+
+    def pause_before_atomic_transition(job_id, reply, allowlist):
+        transition_entered.set()
+        assert allow_transition.wait(5)
+        return original_transition(job_id, reply, allowlist)
+
+    store.begin_sms_sending = pause_before_atomic_transition
+    sent = []
+    worker = SMSConversationWorker(
+        store,
+        SimpleNamespace(allowed_numbers=(PHONE,)),
+        inference=object(),
+        sender=lambda *args: sent.append(args),
+    )
+    thread = Thread(target=worker.process_one)
+    thread.start()
+    assert transition_entered.wait(5)
+    store.sms_transition(PHONE, "SM" + "d" * 32, "stop")
+    allow_transition.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert sent == []
+    with store.connect() as db:
+        state = db.execute(
+            "SELECT state FROM sms_jobs WHERE message_sid=?", (sid,)
+        ).fetchone()[0]
+    assert state == "cancelled"
+
+
+def test_processing_to_ready_and_send_completion_cannot_resurrect_cancelled_jobs(
+    tmp_path,
+):
+    store = active_store(tmp_path / "no-resurrection.db")
+    sid = "SM" + "e" * 32
+    assert store.enqueue_sms(PHONE, sid, "hello", (PHONE,)) == "queued"
+    processing = store.claim_sms_job()
+    store.sms_transition(PHONE, "SM" + "f" * 32, "stop")
+    assert not store.mark_sms_ready(processing["id"], "stale reply", (PHONE,))
+    with store.connect() as db:
+        assert (
+            db.execute(
+                "SELECT state FROM sms_jobs WHERE message_sid=?", (sid,)
+            ).fetchone()[0]
+            == "cancelled"
+        )
+
+    # Also enforce state-guarded completion when a job is cancelled externally.
+    store.sms_transition(
+        PHONE, "SM" + "1" * 32, "join", confirmation="2999-01-01T00:00:00+00:00"
+    )
+    store.sms_transition(PHONE, "SM" + "2" * 32, "yes")
+    next_sid = "SM" + "3" * 32
+    assert store.enqueue_sms(PHONE, next_sid, "hello again", (PHONE,)) == "queued"
+    next_job = store.claim_sms_job()
+    store.mark_sms_ready(next_job["id"], "reply", (PHONE,))
+    assert store.begin_sms_sending(next_job["id"], "reply", (PHONE,))
+    with store.connect() as db:
+        db.execute(
+            "UPDATE sms_jobs SET state='cancelled' WHERE message_sid=?", (next_sid,)
+        )
+    assert not store.finish_sms_job(
+        next_job["id"], "submitted", provider_sid="SMout", provider_status="queued"
+    )
+    with store.connect() as db:
+        assert (
+            db.execute(
+                "SELECT state FROM sms_jobs WHERE message_sid=?", (next_sid,)
+            ).fetchone()[0]
+            == "cancelled"
+        )
+
+
 def test_sms_revocation_invalidates_queued_work_but_preserves_block(tmp_path):
     store = active_store(tmp_path / "sms-revoke.db")
     assert store.enqueue_sms(PHONE, "SM" + "d" * 32, "Hello", (PHONE,)) == "queued"
@@ -174,6 +258,30 @@ def test_signed_http_enqueues_acknowledges_without_inference_and_deduplicates_re
     )
     mms = asyncio.run(send())
     assert mms.status_code == 200
+    with restarted_store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM sms_jobs").fetchone()[0] == 1
+
+    data.pop("MediaUrl0")
+    data.pop("MediaContentType0")
+    monkeypatch.setattr(main, "MAX_SMS_PENDING", 0)
+    data.update(
+        MessageSid="SM" + "b" * 32,
+        Body="A valid message when busy",
+        NumMedia="0",
+    )
+    full = asyncio.run(send())
+    assert full.status_code == 200
+    assert "Santa's inbox is full just now" in full.text
+    assert "send your message again in a little while" in full.text
+    with restarted_store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM sms_jobs").fetchone()[0] == 1
+
+    monkeypatch.setattr(main, "MAX_SMS_PENDING", 20)
+    monkeypatch.setattr(main, "MAX_SMS_BODY_LENGTH", 8)
+    data.update(MessageSid="SM" + "c" * 32, Body="This is too long")
+    invalid = asyncio.run(send())
+    assert invalid.status_code == 200
+    assert "message is too long" in invalid.text
     with restarted_store.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM sms_jobs").fetchone()[0] == 1
 
@@ -299,7 +407,9 @@ def test_worker_ready_recovery_prefix_stripping_and_reenrollment_revocation(
     assert store.enqueue_sms(PHONE, sid, "hello", (PHONE,)) == "queued"
     queued = store.claim_sms_job()
     store.update_sms_job(
-        queued["id"], "ready", reply="Santa: Santa Claus: A warm reply."
+        queued["id"],
+        "ready",
+        reply="  Holiday Characters   –  Santa Claus : Santa: A warm reply.  ",
     )
     sent = []
     worker = SMSConversationWorker(

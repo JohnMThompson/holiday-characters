@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 _UNAPPROVED_CONTACT = re.compile(
     r"(?:https?://|www\.)|(?:\+?\d[\d ().-]{7,}\d)", re.IGNORECASE
 )
+_SANTA_PREFIX = re.compile(
+    r"^(?:(?:Holiday\s+Characters\s*[-–—:]+\s*)?Santa(?:\s+Claus)?\s*:\s*)+",
+    re.IGNORECASE,
+)
 
 
 @asynccontextmanager
@@ -237,7 +241,11 @@ async def incoming_sms(request: Request) -> Response:
         response = "Holiday Characters (John Thompson): You are joining private, noncommercial, AI-generated holiday character conversations. Reply YES to confirm enrollment. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help. Privacy: https://johnthompson.io/holiday-characters/privacy.html Terms: https://johnthompson.io/holiday-characters/terms.html"
     elif transition == "yes":
         response = "Holiday Characters: You are enrolled in Holiday Characters. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help."
-    elif transition in {"queued", "duplicate", "ineligible", "full", "invalid"}:
+    elif transition == "full":
+        response = "Santa's inbox is full just now. Please send your message again in a little while."
+    elif transition == "invalid":
+        response = "That message is too long for Santa's mailbox. Please shorten it and send it again."
+    elif transition in {"queued", "duplicate", "ineligible"}:
         response = ""
     if response:
         from xml.sax.saxutils import escape
@@ -295,7 +303,8 @@ class SMSConversationWorker:
         if not job:
             return False
         if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
-            self.store.update_sms_job(job["id"], "cancelled")
+            expected = "processing" if job["state"] == "queued" else "ready"
+            self.store.cancel_sms_job(job["id"], expected)
             return True
         if job["state"] != "ready":
             try:
@@ -317,35 +326,33 @@ class SMSConversationWorker:
                 reply = session.reply(job["body"])
             except Exception as error:  # noqa: BLE001 - quarantine any inference failure
                 self.logger.warning("SMS inference failed (%s)", type(error).__name__)
-                self.store.update_sms_job(job["id"], "failed", failure_kind="inference")
+                self.store.fail_sms_job(job["id"], "processing", "inference")
                 return True
-            if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
-                self.store.update_sms_job(job["id"], "cancelled")
+            if not self.store.mark_sms_ready(
+                job["id"], reply, self.config.allowed_numbers
+            ):
                 return True
-            self.store.update_sms_job(job["id"], "ready", reply=reply)
         else:
             reply = job["reply"]
-        reply = re.sub(
-            r"^(?:(?:Santa Claus|Santa):\s*)+", "", reply.strip(), flags=re.IGNORECASE
-        )
+        reply = _SANTA_PREFIX.sub("", reply.strip())
         if _UNAPPROVED_CONTACT.search(reply):
             from holiday_characters.engine import load_character
 
             reply = load_character(
                 Path(os.getenv("SANTA_CHARACTER_PATH", "characters/santa"))
             ).fallback
-        if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
-            self.store.update_sms_job(job["id"], "cancelled")
+        if not self.store.begin_sms_sending(
+            job["id"], reply, self.config.allowed_numbers
+        ):
             return True
-        self.store.update_sms_job(job["id"], "sending")
         try:
             _, sender = self._dependencies()
             result = sender(job["phone"], reply)
         except Exception as error:  # noqa: BLE001 - a provider outcome can be ambiguous
             self.logger.warning("SMS send outcome uncertain (%s)", type(error).__name__)
-            self.store.update_sms_job(job["id"], "uncertain", failure_kind="send")
+            self.store.finish_sms_job(job["id"], "uncertain", failure_kind="send")
             return True
-        self.store.update_sms_job(
+        self.store.finish_sms_job(
             job["id"],
             "submitted",
             provider_sid=result.get("message_id"),

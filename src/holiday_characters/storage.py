@@ -604,6 +604,108 @@ class ConversationStore:
                 (*values.values(), job_id),
             )
 
+    def _sms_job_is_current(self, db, job_id, allowlist):
+        row = db.execute(
+            """SELECT j.state,j.phone,j.consent_generation,c.state AS consent_state,
+                      i.consent_generation AS current_generation
+               FROM sms_jobs j
+               JOIN sms_consent c ON c.phone=j.phone
+               JOIN sms_identities i ON i.phone=j.phone
+               WHERE j.id=?""",
+            (job_id,),
+        ).fetchone()
+        return bool(
+            row
+            and row["phone"] in allowlist
+            and row["consent_state"] == "active"
+            and row["consent_generation"] == row["current_generation"]
+        ), row
+
+    def mark_sms_ready(
+        self, job_id: int, reply: str, allowlist: tuple[str, ...]
+    ) -> bool:
+        """Persist inference only while the processing job still owns active consent."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current, row = self._sms_job_is_current(db, job_id, allowlist)
+            if not current or row["state"] != "processing":
+                if row and row["state"] == "processing":
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state='processing'",
+                        (now, job_id),
+                    )
+                db.commit()
+                return False
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='ready',reply=?,updated_at=? WHERE id=? AND state='processing'",
+                (reply, now, job_id),
+            )
+            db.commit()
+            return changed.rowcount == 1
+
+    def begin_sms_sending(
+        self, job_id: int, reply: str, allowlist: tuple[str, ...]
+    ) -> bool:
+        """Atomically fence consent and move a ready reply into sending."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current, row = self._sms_job_is_current(db, job_id, allowlist)
+            if not current or row["state"] != "ready":
+                if row and row["state"] == "ready":
+                    db.execute(
+                        "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state='ready'",
+                        (now, job_id),
+                    )
+                db.commit()
+                return False
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='sending',reply=?,updated_at=? WHERE id=? AND state='ready'",
+                (reply, now, job_id),
+            )
+            db.commit()
+            return changed.rowcount == 1
+
+    def finish_sms_job(self, job_id: int, state: str, **fields) -> bool:
+        """Record send outcome only if the job is still in the expected sending state."""
+        if state not in {"submitted", "uncertain"}:
+            raise ValueError("Invalid SMS send outcome")
+        allowed = {"provider_sid", "provider_status", "failure_kind"}
+        if set(fields) - allowed:
+            raise ValueError("Invalid SMS job field")
+        values = {**fields, "state": state, "updated_at": self._timestamp()}
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET "
+                + ",".join(f"{key}=?" for key in values)
+                + " WHERE id=? AND state='sending'",
+                (*values.values(), job_id),
+            )
+            return changed.rowcount == 1
+
+    def fail_sms_job(self, job_id: int, expected_state: str, failure_kind: str) -> bool:
+        """Fail a job only from the state that encountered the error."""
+        if expected_state not in {"processing", "sending"}:
+            raise ValueError("Invalid expected SMS job state")
+        state = "failed" if expected_state == "processing" else "uncertain"
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET state=?,failure_kind=?,updated_at=? WHERE id=? AND state=?",
+                (state, failure_kind, self._timestamp(), job_id, expected_state),
+            )
+            return changed.rowcount == 1
+
+    def cancel_sms_job(self, job_id: int, expected_state: str) -> bool:
+        if expected_state not in {"processing", "ready"}:
+            raise ValueError("Invalid expected SMS job state")
+        with self.connect() as db:
+            changed = db.execute(
+                "UPDATE sms_jobs SET state='cancelled',updated_at=? WHERE id=? AND state=?",
+                (self._timestamp(), job_id, expected_state),
+            )
+            return changed.rowcount == 1
+
     def sms_job_eligible(self, job: dict, allowlist: tuple[str, ...]) -> bool:
         if job["phone"] not in allowlist:
             return False
