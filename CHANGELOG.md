@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — Private Santa SMS (changes since v0.3.0)
+
+- Add invitation-only Santa SMS enrollment, consent, persistent participant identity, and a durable sequential reply queue.
+- Migrate SQLite schema v5 through v6 consent tables to v7 identity and message queue tables; keep webhook startup fail-closed unless schema v7 is explicitly initialized.
+- Keep SMS disabled by default, bound queue capacity and message length, and document a controlled production readiness process without publishing or deploying this release.
+- Add the Caddy `web` network alias for the existing HTTPS ingress; no new published ports or services.
+- Record that provider submission is not delivery, ambiguous sends are never retried, and sender-identification, campaign, and provider opt-out behavior require live operator validation.
+
 ## 0.3.0 — The North Pole (changes since v0.2.0)
 
 - Establish the North Pole World Guidebook as the authoritative shared setting, with four canonical locations and established inhabitants, including Bernard and Pip; keep compact runtime canon aligned with it.

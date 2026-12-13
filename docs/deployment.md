@@ -4,9 +4,9 @@
 
 GitHub is the source of truth. A systemd timer runs an installed, application-specific poller every five minutes on Pileated. It selects the highest published stable semantic version from the public Releases API, regardless of publication order, fetches the tag and builds the image locally. Drafts and prereleases are excluded, and the poller refuses downgrades. Pull request merges do not deploy. No registry, webhook, or deployment runner is involved. The poller lives under `/usr/local/lib/holiday-characters`, outside the mutable checkout, and records the successful release and commit under `/var/lib/holiday-characters-deploy`.
 
-The production Compose file joins the existing external `inference` network and a private application network. The service uses `http://ollama:11434`, binds `127.0.0.1:8085`, and mounts persistent data at `/app/data`. Its HTTP health check establishes only that the application endpoint responds. It does not establish successful Ollama inference; test inference separately during production validation.
+The production Compose file joins the existing external `inference` network, the private `app_private` network, and the existing external Caddy `web` network with the unique alias `holiday-characters`. Caddy can reach only the configured app service using that alias; the app continues to bind `127.0.0.1:8085` on the host and publishes no additional port. The public Caddy route is `POST https://holiday-characters.johnthompson.io/webhooks/twilio/sms`; only that exact method and path should proxy to the app. Configure `TWILIO_WEBHOOK_BASE_URL=https://holiday-characters.johnthompson.io` because the application appends `/webhooks/twilio/sms` during signature validation. The web network must already exist; its creation and Caddy routing belong to the separate ingress work item. The health check establishes only that the application endpoint responds, not successful Ollama inference.
 
-The v0.3.0 application adds the North Pole Guidebook and deterministic temporal context at inference time. It does not change the SQLite schema: the existing schema v5, Pileated release poller, persistent data mount, and nightly Restic backup arrangements remain applicable. The Thanksgiving-based active communication season is informational; messages can still arrive year-round, and this release does not initiate messages.
+The v0.4.0 application adds participant-initiated Santa SMS and migrates SQLite schema 5→6→7. SMS remains disabled by default. Release polling selects only published stable versions; a merge or this feature branch does not deploy. Do not enable the timer or webhook as part of implementation review.
 
 ## Initial Pileated installation
 
@@ -110,7 +110,7 @@ The v0.1.1 Compose `restart: unless-stopped` policy takes effect when the app co
 
 ### Administrative inspection and backups
 
-Use the CLI on a host with the application package installed, or inside the container, and set `DATABASE_PATH` to the database location. Inspection refuses to create a missing source database:
+Use the CLI on a host with the application package installed, or inside the container, and set `DATABASE_PATH` to the database location. Inspection refuses to create a missing source database. An online backup may run only when coordinated with the host's backup lock; schema-changing maintenance also requires the nightly backup process to be held through its operator procedure:
 
 ```sh
 DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin status
@@ -118,13 +118,13 @@ DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_char
 DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin delete-user '<exact-id>' --confirm-user '<exact-id>'
 ```
 
-Create a validated backup at a new, explicit destination. It uses SQLite's online backup API, validates integrity and foreign keys, and publishes atomically only after validation. Existing destinations are never overwritten:
+Create a validated SQLite backup at a new, explicit destination. It uses SQLite's online backup API, validates integrity and foreign keys, and publishes atomically only after validation. Existing destinations are never overwritten. Confirm the live root-owned backup wrapper's actual name and flags on Pileated before integrating this invocation; its schema 5 validation must be updated and reviewed to accept schema 7:
 
 ```sh
 DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin backup /srv/backups/holiday-characters/characters-$(date +%F-%H%M%S).db
 ```
 
-This host-compatible invocation can be called by Pileated's existing nightly Restic staging process; stage the resulting backup file into the existing Restic source directory. This repository does not install or change any backup jobs:
+This container invocation illustrates how to create a snapshot in the mounted data directory. The existing nightly process must stage it to the existing Restic source directory and create an encrypted snapshot. The application repository does not define or install that host job:
 
 ```sh
 docker compose -p holiday-characters -f /srv/apps/holiday-characters/compose.pileated.yaml --env-file /srv/apps/holiday-characters/.env.pileated exec -T app python -m holiday_characters.admin backup /app/data/backups/characters-$(date +%F-%H%M%S).db
@@ -141,7 +141,7 @@ The mounted data directory must permit the container user to create the backup s
    DATABASE_PATH=/srv/backups/selected.db python3 -m holiday_characters.admin status
    ```
 
-   Require schema version 5 (or a version supported by the application), `integrity_check: ok`, and zero foreign-key violations.
+   Require schema version 7 (or the intended pre-migration version), `integrity_check: ok`, and zero foreign-key violations.
 3. Preserve the current database as a recovery copy, then replace it while writers remain stopped. Move each existing sidecar (`-wal`, `-shm`, and `-journal`) beside the recovery copy before installing the backup; never leave a stale sidecar beside the replacement database:
 
    ```sh
@@ -151,8 +151,8 @@ The mounted data directory must permit the container user to create the backup s
    for suffix in -wal -shm -journal; do
      if [ -e "$data/characters.db$suffix" ]; then sudo mv "$data/characters.db$suffix" "$data/characters.db.pre-restore-$stamp$suffix"; fi
    done
-   app_uid=$(docker run --rm --entrypoint id holiday-characters:0.2.0 -u appuser)
-   app_gid=$(docker run --rm --entrypoint id holiday-characters:0.2.0 -g appuser)
+   app_uid=$(docker run --rm --entrypoint id holiday-characters:<known-good-version> -u appuser)
+   app_gid=$(docker run --rm --entrypoint id holiday-characters:<known-good-version> -g appuser)
    sudo install -o "$app_uid" -g "$app_gid" -m 0600 /srv/backups/selected.db "$data/characters.db"
    ```
 
@@ -161,20 +161,24 @@ The mounted data directory must permit the container user to create the backup s
 
 Never restore a historical snapshot automatically during ordinary application recovery. A restore returns the database to the snapshot point and loses messages written after that snapshot.
 
-### Controlled first deployment of v0.2.0
+### Controlled v0.4.0 migration and SMS activation
 
-This release introduces persistent conversation data and schema v5. Carry out these steps on Pileated only after v0.2.0 has been explicitly approved and published as a stable release.
+Carry out these steps on Pileated only after v0.4.0 has been explicitly approved and published as a stable release. Keep the Twilio webhook disconnected and `SMS_ENABLED=false` until all technical and operator acceptance checks pass. This procedure does not install or change the host backup script, Restic job, deploy poller, DNS, or Caddy configuration.
 
-1. Record the current deployed version and commit from `/var/lib/holiday-characters-deploy/deployed-release`. Check the timer/service status, current Compose configuration, running image, and `/health`; record that the existing production release is healthy.
-2. Temporarily disable polling with `sudo systemctl disable --now holiday-characters-deploy.timer`. Confirm no deployment service is running and no database writer or persistent console/episode worker is active.
-3. Check whether `/srv/data/holiday-characters/characters.db` exists. If it does, create a uniquely named pre-deployment backup using the online backup command above, then run `status` on that backup and require a clean integrity and foreign-key check. If there is no existing database, record that explicitly; do not attempt to back up a nonexistent path.
-4. Review and approve the release, then publish v0.2.0. Only after publication, manually start `holiday-characters-deploy.service`; inspect its journal and deployed-release record. The poller selects published stable releases and does not deploy a PR merge by itself.
-5. Confirm the persistent data mount and ownership. Explicitly initialize or migrate schema v5 with `docker compose -p holiday-characters -f compose.pileated.yaml --env-file .env.pileated exec -T app python -m holiday_characters.admin init`, then run the same command with `status`. Require schema version 5, `integrity_check: ok`, and zero foreign-key violations. The health-only HTTP application startup does not initialize SQLite; on a fresh install, `init` creates the database file and schema.
-6. Verify `/health`, inspect application logs for errors, exercise a real Santa inference using a persistent user identifier, restart/recreate the application, and confirm the Santa conversation resumes. Check the CLI counts and integrity again.
-7. Re-enable ordinary polling with `sudo systemctl enable --now holiday-characters-deploy.timer` and verify its next run is scheduled.
+1. Record the deployed version/commit, timer/service status, Compose configuration, running image, and health. Disable the deploy poller with `sudo systemctl disable --now holiday-characters-deploy.timer`, confirm no deployment is running, and hold the existing nightly backup job through its established operator procedure. Coordinate the existing backup lock so no online backup overlaps the migration. Stop the app and all other DB writers.
+2. Make a private SQLite online backup to a new destination: `docker compose -p holiday-characters -f compose.pileated.yaml --env-file .env.pileated exec -T app python -m holiday_characters.admin backup /app/data/backups/pre-v040-$(date +%F-%H%M%S).db`. Verify that backup using `status`, schema version, `integrity_check`, foreign-key check, and aggregate table counts. Then ensure the existing nightly process stages a successful schema 7 backup and verify an encrypted Restic snapshot and isolated restore. The root-installed backup script currently pins schema 5; coordinate its reviewed update to schema 7 and successful backup/restore validation before accepting SMS messages. Do not install or run an assumed script here.
+3. Preserve a separate copy of the pre-migration DB and sidecars, then ensure an encrypted Restic snapshot exists before migration. Start the approved v0.4.0 application with SMS still disabled, and explicitly run `docker compose -p holiday-characters -f compose.pileated.yaml --env-file .env.pileated exec -T app python -m holiday_characters.admin init`. Initialization applies migrations 5→6→7 transactionally; it can also initialize a fresh DB. Run `status` and require schema 7, integrity `ok`, zero foreign-key violations, and expected counts. Check that existing conversation counts and schema-v6 consent records were preserved.
+4. Restart the app with SMS disabled. Confirm `/health`, exercise local inference, and verify persisted conversation behavior. The deploy poller attempts old-application recovery before candidate selection. Its recovery uses the previously recorded release's Compose file/image and may fail to start against schema 7. Do not let the timer run during migration. If the old app cannot read v7, recover the old app plus pre-migration DB before accepting new messages. If SMS messages have already arrived, preserve the current v7 DB and reconcile them before restoring an older DB; a snapshot restore loses later writes.
+5. Prepare `/srv/apps/holiday-characters/.env.pileated` mode `0600`. Use a restricted Twilio API key for outbound API access; retain the Auth Token only for signature checks. Set `SMS_ENABLED=false` initially, `SMS_ALLOWED_NUMBERS` to the explicitly approved maximum of five canonical E.164 numbers (empty means nobody), body limit no more than 1600, positive queue capacity, and the exact public origin. Never include credentials, phone numbers, transcripts, or production DBs in Git.
+6. Configure the provider's Messaging Service webhook only after local health, external TLS, exact route/method behavior, unsigned POST rejection, and regression checks are complete. Perform a real allowlisted JOIN→YES enrollment and conversation, confirm persistence through app restart, STOP then START→JOIN→YES re-enrollment, and nonallowlisted denial. Check provider logs for personal-data leakage. Confirm sender identification after the conversational `Santa:` prefix is removed, sample/campaign implications, and actual provider MMS and `OptOutType` behavior. Do not claim campaign compliance or provider opt-out behavior is verified before these live checks.
+7. Re-enable deploy polling only after the application and migration are stable. Operator controls SMS activation; only then change the protected env file to `SMS_ENABLED=true` and connect the webhook. Update public enrollment instructions only when launch is ready; specify JOIN then YES, and START then JOIN then YES for re-enrollment.
 
-If application rollback is needed, disable polling, stop the app, check out the known-good application release/commit and recreate its version-specific image as described above. Keep the live database in place unless the old application cannot read the migrated schema. For a database rollback, stop all writers and use the offline restore procedure with the pre-deployment snapshot. That restore loses all messages written after the snapshot; preserve a separate copy of the current database first. Do not couple ordinary container recovery to snapshot restoration.
+For rollback before accepting new messages, disable the poller, stop the app, restore the known-good old application image/Compose from its recorded version and restore the validated pre-migration schema 5 database plus its sidecars. For recovery after new messages, do not overwrite the live v7 database: first preserve it and reconcile all post-snapshot messages/consent changes; ordinary application recovery must never automatically restore a historical DB. Keep the single worker. Revocation cancels queued/ready work but cannot recall an in-flight provider request. An uncertain send is quarantined and never resent automatically; `submitted` means accepted by the provider, not delivered.
 
-### v0.3.0 release validation
+### Participant deletion and retention
 
-v0.3.0 changes character canon and adds inference-time calendar context only. It has no database migration or initialization requirement; the existing SQLite schema v5 and Pileated deployment and backup arrangements remain applicable. Follow the ordinary approved stable-release deployment process above, then validate HTTP health and separately test a Santa inference. Do not treat the informational communication season as a scheduler or message initiator.
+For a deletion request, disable the deploy timer, confirm no deploy is running, stop the app worker and all other DB writers, then run `python -m holiday_characters.admin delete-user '<exact-id>' --confirm-user '<exact-id>'` against the production DB. Confirm success and inspect aggregate counts without printing phone numbers or transcript data. Restart the app, then re-enable the timer. The command deletes conversation/identity data and scrubs job bodies/replies; provider-blocked consent and message-SID replay guards remain. Existing encrypted snapshots retain historical copies until the operator's Restic retention expires them; set retention consistent with the established policy. A send already in flight may still reach the provider.
+
+### v0.3.0 release validation (historical)
+
+v0.3.0 changed character canon and added inference-time calendar context only. At that release, the database was schema v5; see the v0.4.0 procedure above for the schema 5→6→7 migration.

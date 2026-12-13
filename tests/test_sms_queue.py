@@ -263,7 +263,7 @@ def test_signed_http_enqueues_acknowledges_without_inference_and_deduplicates_re
 
     data.pop("MediaUrl0")
     data.pop("MediaContentType0")
-    monkeypatch.setattr(main, "MAX_SMS_PENDING", 0)
+    monkeypatch.setenv("SMS_MAX_PENDING", "1")
     data.update(
         MessageSid="SM" + "b" * 32,
         Body="A valid message when busy",
@@ -276,8 +276,8 @@ def test_signed_http_enqueues_acknowledges_without_inference_and_deduplicates_re
     with restarted_store.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM sms_jobs").fetchone()[0] == 1
 
-    monkeypatch.setattr(main, "MAX_SMS_PENDING", 20)
-    monkeypatch.setattr(main, "MAX_SMS_BODY_LENGTH", 8)
+    monkeypatch.setenv("SMS_MAX_PENDING", "20")
+    monkeypatch.setenv("SMS_MAX_BODY_LENGTH", "8")
     data.update(MessageSid="SM" + "c" * 32, Body="This is too long")
     invalid = asyncio.run(send())
     assert invalid.status_code == 200
@@ -631,6 +631,27 @@ def test_application_lifecycle_starts_and_stops_sms_worker(tmp_path, monkeypatch
 
     asyncio.run(lifecycle())
     assert calls == ["start", "stop"]
+
+
+def test_enabled_sms_lifespan_fails_closed_without_schema7(tmp_path, monkeypatch):
+    import pytest
+
+    path = tmp_path / "schema5.db"
+    store = ConversationStore(path)
+    store.initialize()
+    with store.connect() as connection:
+        connection.execute("PRAGMA user_version=5")
+    monkeypatch.setenv("DATABASE_PATH", str(path))
+    monkeypatch.setattr(
+        main.SMSConfig, "from_env", lambda: main.SMSConfig(enabled=True)
+    )
+    with pytest.raises(Exception, match="requires SQLite schema version 7"):
+
+        async def lifecycle():
+            async with main.lifespan(main.app):
+                pass
+
+        asyncio.run(lifecycle())
 
 
 def test_worker_processes_turns_sequentially_with_persistent_context(tmp_path):

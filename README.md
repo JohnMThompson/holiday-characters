@@ -2,7 +2,7 @@
 
 A local-first seasonal character simulator. Santa Claus is the first planned character. See [project overview](docs/project-overview.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md).
 
-Santa's authoritative shared setting is documented in the [North Pole World Guidebook](docs/north-pole-world-guidebook.md); the compact runtime canon in `characters/santa/lore.md` is its concise inference-time counterpart. Each Santa turn also receives deterministic temporal context generated from the current Central Time clock and annual calendar. Shared canon, temporary temporal context and private user memories are separate. The active communication season is informational and does not initiate messages; incoming conversations remain available year-round. This release does not change SQLite schema v5.
+Santa's authoritative shared setting is documented in the [North Pole World Guidebook](docs/north-pole-world-guidebook.md); the compact runtime canon in `characters/santa/lore.md` is its concise inference-time counterpart. Each Santa turn also receives deterministic temporal context generated from the current Central Time clock and annual calendar. Shared canon, temporary temporal context and private user memories are separate. The active communication season is informational and does not initiate messages; incoming conversations remain available year-round. The current application database schema is v7; migration and operations are documented in [deployment guidance](docs/deployment.md).
 
 ## Development
 
@@ -36,9 +36,9 @@ docker compose exec app python -m holiday_characters.console characters/santa
 
 Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Pileated polls published stable GitHub releases; merges alone do not deploy. See [Pileated deployment](docs/deployment.md) for installation, recovery, and production validation. HTTP health checks do not verify Ollama inference; test inference separately.
 
-## SMS foundation (v0.4.0)
+## SMS (v0.4.0)
 
-SMS transport is disabled by default. Set `SMS_ENABLED=true` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID`, and `TWILIO_WEBHOOK_BASE_URL`; see `.env.example` for placeholder values. The API key pair authenticates outbound messages. The Auth Token validates inbound webhook signatures. Configure the Twilio webhook to `POST /webhooks/twilio/sms` at the public base URL. The configured URL is used for signature validation behind reverse proxies. Valid inbound requests are parsed and acknowledged with empty TwiML; message content is not logged or passed to the conversation engine. This phase does not implement enrollment, consent persistence, conversational replies, or proactive messaging.
+SMS is disabled by default. The existing Santa flow supports invitation-only JOIN then YES enrollment and participant-initiated conversations. Configure at most five E.164 numbers and Twilio values only after completing the controlled readiness procedure in [deployment guidance](docs/deployment.md). The API key pair authenticates outbound messages; the Auth Token validates inbound signatures. Configure the provider URL as `https://holiday-characters.johnthompson.io/webhooks/twilio/sms` (the application appends the path to `TWILIO_WEBHOOK_BASE_URL`). Never enable SMS before schema v7 is explicitly initialized and verified. There are no proactive messages or automatic retries of ambiguous provider submissions.
 
 See [Santa manual validation](docs/santa-validation.md) for conversation checks and limitations of preliminary lexical output validation. The starter filter is not comprehensive content moderation.
 

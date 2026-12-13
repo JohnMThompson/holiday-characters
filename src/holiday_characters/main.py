@@ -39,9 +39,20 @@ async def lifespan(_app):
                 "DATABASE_PATH",
                 str(Path.home() / ".holiday-characters" / "characters.db"),
             )
-            if Path(path).expanduser().is_file():
-                worker = SMSConversationWorker(ConversationStore(path), config)
-                worker.start()
+            database = Path(path).expanduser()
+            if not database.is_file():
+                raise SMSConfigurationError(
+                    "SMS is enabled but DATABASE_PATH does not exist; initialize it explicitly"
+                )
+            store = ConversationStore(database)
+            with store.connect() as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version != 7:
+                raise SMSConfigurationError(
+                    f"SMS requires SQLite schema version 7; found {version}"
+                )
+            worker = SMSConversationWorker(store, config)
+            worker.start()
         yield
     finally:
         if worker:
@@ -50,8 +61,6 @@ async def lifespan(_app):
 
 app = FastAPI(title="Holiday Characters", lifespan=lifespan)
 MAX_SMS_MEDIA_COUNT = 10
-MAX_SMS_BODY_LENGTH = int(os.getenv("SMS_MAX_BODY_LENGTH", "1600"))
-MAX_SMS_PENDING = int(os.getenv("SMS_MAX_PENDING", "20"))
 MAX_WEBHOOK_BYTES = 65536
 
 
@@ -100,6 +109,8 @@ async def incoming_sms(request: Request) -> Response:
         return Response(status_code=503)
     if not config.enabled:
         return Response(status_code=404)
+    max_body_length = config.max_body_length
+    max_pending = config.max_pending
 
     # Twilio signs the submitted form fields. Avoid interpreting fields until
     # signature validation succeeds, and use the externally visible URL because
@@ -224,8 +235,8 @@ async def incoming_sms(request: Request) -> Response:
                 message.message_sid,
                 message.body.strip(),
                 config.allowed_numbers,
-                max_pending=MAX_SMS_PENDING,
-                max_body=MAX_SMS_BODY_LENGTH,
+                max_pending=max_pending,
+                max_body=max_body_length,
             )
         elif command == "yes":
             transition = store.sms_transition(

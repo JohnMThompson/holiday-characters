@@ -76,6 +76,23 @@ def test_sms_configuration_enabled(monkeypatch):
     assert env_config(monkeypatch).enabled
 
 
+def test_sms_configuration_bounds_and_webhook_origin(monkeypatch):
+    import pytest
+
+    env_config(monkeypatch)
+    monkeypatch.setenv("SMS_MAX_BODY_LENGTH", "1601")
+    with pytest.raises(sms.SMSConfigurationError, match="SMS_MAX_BODY_LENGTH"):
+        sms.SMSConfig.from_env()
+    monkeypatch.setenv("SMS_MAX_BODY_LENGTH", "1600")
+    monkeypatch.setenv("SMS_MAX_PENDING", "0")
+    with pytest.raises(sms.SMSConfigurationError, match="SMS_MAX_PENDING"):
+        sms.SMSConfig.from_env()
+    monkeypatch.setenv("SMS_MAX_PENDING", "20")
+    monkeypatch.setenv("TWILIO_WEBHOOK_BASE_URL", "https://example.test/extra")
+    with pytest.raises(sms.SMSConfigurationError, match="HTTPS origin"):
+        sms.SMSConfig.from_env()
+
+
 def test_parse_inbound_sms_with_opt_out_type():
     message = main.parse_inbound_message(
         {
