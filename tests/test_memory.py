@@ -39,7 +39,7 @@ def op(**kwargs):
 
 def test_schema_v6_and_bounded_history(store):
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
     char = load_character(Path("characters/test"))
     session = Conversation(char, Fake(["{}"]) if False else Fake([]), store, "u")
     assert session.history == []

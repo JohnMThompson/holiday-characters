@@ -350,11 +350,13 @@ def test_bad_identity_duplicate_fields_and_schema5_migration(tmp_path, monkeypat
     with store.connect() as db:
         db.execute("INSERT INTO users VALUES('existing', 'now')")
         db.execute("PRAGMA user_version=5")
+        db.execute("DROP TABLE sms_jobs")
+        db.execute("DROP TABLE sms_identities")
         db.execute("DROP TABLE sms_consent_events")
         db.execute("DROP TABLE sms_consent")
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
         assert db.execute("SELECT id FROM users").fetchone()[0] == "existing"
         assert db.execute("SELECT count(*) FROM conversations").fetchone()[0] == 1
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

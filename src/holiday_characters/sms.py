@@ -120,6 +120,9 @@ def send_message(
     client = Client(
         config.api_key_sid, config.api_key_secret, account_sid=config.account_sid
     )
+    # A timeout bounds an uncertain submission; never retry it automatically.
+    if hasattr(client, "http_client"):
+        client.http_client.timeout = 20
     try:
         message = client.messages.create(
             to=to,

@@ -1,6 +1,9 @@
+import logging
 import os
 import re
 import sqlite3
+import threading
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -16,8 +19,36 @@ from holiday_characters.sms import (
 )
 from holiday_characters.storage import ConversationStore, StorageError
 
-app = FastAPI(title="Holiday Characters")
+logger = logging.getLogger(__name__)
+_UNAPPROVED_CONTACT = re.compile(
+    r"(?:https?://|www\.)|(?:\+?\d[\d ().-]{7,}\d)", re.IGNORECASE
+)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    worker = None
+    try:
+        config = SMSConfig.from_env()
+        if config.enabled:
+            path = os.getenv(
+                "DATABASE_PATH",
+                str(Path.home() / ".holiday-characters" / "characters.db"),
+            )
+            if Path(path).expanduser().is_file():
+                worker = SMSConversationWorker(ConversationStore(path), config)
+                worker.start()
+        yield
+    finally:
+        if worker:
+            worker.stop()
+
+
+app = FastAPI(title="Holiday Characters", lifespan=lifespan)
 MAX_SMS_MEDIA_COUNT = 10
+MAX_SMS_BODY_LENGTH = int(os.getenv("SMS_MAX_BODY_LENGTH", "1600"))
+MAX_SMS_PENDING = int(os.getenv("SMS_MAX_PENDING", "20"))
+MAX_WEBHOOK_BYTES = 65536
 
 
 @app.get("/health")
@@ -58,7 +89,7 @@ def parse_inbound_message(params: dict[str, str]) -> InboundSMS:
 
 @app.post("/webhooks/twilio/sms", response_class=Response)
 async def incoming_sms(request: Request) -> Response:
-    """Validate authenticated provider requests and process enrollment keywords."""
+    """Authenticate inbound SMS and queue eligible dialogue without inference."""
     try:
         config = SMSConfig.from_env()
     except SMSConfigurationError:
@@ -70,7 +101,14 @@ async def incoming_sms(request: Request) -> Response:
     # signature validation succeeds, and use the externally visible URL because
     # the application may sit behind a reverse proxy.
     try:
-        raw_form = (await request.body()).decode("utf-8")
+        raw_chunks = []
+        raw_size = 0
+        async for chunk in request.stream():
+            raw_size += len(chunk)
+            if raw_size > MAX_WEBHOOK_BYTES:
+                return Response(status_code=413)
+            raw_chunks.append(chunk)
+        raw_form = b"".join(raw_chunks).decode("utf-8")
         pairs = parse_qsl(raw_form, keep_blank_values=True, strict_parsing=True)
     except (UnicodeDecodeError, ValueError):
         return Response(status_code=400)
@@ -150,7 +188,7 @@ async def incoming_sms(request: Request) -> Response:
             return Response(status_code=400)
         # MMS is unsupported in this enrollment flow; only compliance keywords
         # and signed provider events may act on a message containing media.
-        if message.media_count and command in {"join", "yes"}:
+        if message.media_count and command not in {"start", "stop", "help"}:
             command = "other"
     # Revoke remains available to numbers removed from the operator allowlist.
     if message.sender not in config.allowed_numbers and command not in {
@@ -170,15 +208,37 @@ async def incoming_sms(request: Request) -> Response:
     store = ConversationStore(db_path)
     expiry = (store.clock().astimezone(timezone.utc) + timedelta(hours=24)).isoformat()
     try:
-        transition = store.sms_transition(
-            message.sender, message.message_sid, command, confirmation=expiry
-        )
+        if (
+            command == "other"
+            and not message.media_count
+            and message.body.strip()
+            or command == "yes"
+            and store.sms_is_eligible(message.sender, config.allowed_numbers)
+        ):
+            transition = store.enqueue_sms(
+                message.sender,
+                message.message_sid,
+                message.body.strip(),
+                config.allowed_numbers,
+                max_pending=MAX_SMS_PENDING,
+                max_body=MAX_SMS_BODY_LENGTH,
+            )
+        elif command == "yes":
+            transition = store.sms_transition(
+                message.sender, message.message_sid, command, confirmation=expiry
+            )
+        else:
+            transition = store.sms_transition(
+                message.sender, message.message_sid, command, confirmation=expiry
+            )
     except (sqlite3.Error, OSError, StorageError):
         return Response(status_code=503)
     if transition == "join":
         response = "Holiday Characters (John Thompson): You are joining private, noncommercial, AI-generated holiday character conversations. Reply YES to confirm enrollment. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help. Privacy: https://johnthompson.io/holiday-characters/privacy.html Terms: https://johnthompson.io/holiday-characters/terms.html"
     elif transition == "yes":
         response = "Holiday Characters: You are enrolled in Holiday Characters. Message frequency varies; message and data rates may apply. Reply STOP to opt out or HELP for help."
+    elif transition in {"queued", "duplicate", "ineligible", "full", "invalid"}:
+        response = ""
     if response:
         from xml.sax.saxutils import escape
 
@@ -190,3 +250,115 @@ async def incoming_sms(request: Request) -> Response:
         content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
         media_type="application/xml",
     )
+
+
+class SMSConversationWorker:
+    """One sequential durable worker; ambiguous outcomes are never retried."""
+
+    def __init__(
+        self, store, config, *, inference=None, sender=None, interval=0.5, logger_=None
+    ):
+        self.store, self.config = store, config
+        self.inference, self.sender = inference, sender
+        self.interval, self.logger = interval, logger_ or logger
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.thread = threading.Thread(
+            target=self._run, name="sms-conversation-worker", daemon=True
+        )
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join()
+
+    def _dependencies(self):
+        if self.inference is not None and self.sender is not None:
+            return self.inference, self.sender
+        from holiday_characters.ollama import OllamaClient
+        from holiday_characters.sms import send_message
+
+        client = OllamaClient(
+            os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
+            os.getenv("OLLAMA_MODEL", "gemma3:4b"),
+            float(os.getenv("OLLAMA_TIMEOUT", "120")),
+        )
+        return client, lambda phone, body: send_message(phone, body, config=self.config)
+
+    def process_one(self):
+        job = self.store.claim_sms_job()
+        if not job:
+            return False
+        if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
+            self.store.update_sms_job(job["id"], "cancelled")
+            return True
+        if job["state"] != "ready":
+            try:
+                from holiday_characters.engine import Conversation, load_character
+
+                character = load_character(
+                    Path(os.getenv("SANTA_CHARACTER_PATH", "characters/santa"))
+                )
+                inference, sender = self._dependencies()
+                session = Conversation(
+                    character,
+                    inference,
+                    store=self.store,
+                    user_id=job["user_id"],
+                    pending_ttl_hours=float(
+                        os.getenv("PENDING_OPERATION_TTL_HOURS", "24")
+                    ),
+                )
+                reply = session.reply(job["body"])
+            except Exception as error:  # noqa: BLE001 - quarantine any inference failure
+                self.logger.warning("SMS inference failed (%s)", type(error).__name__)
+                self.store.update_sms_job(job["id"], "failed", failure_kind="inference")
+                return True
+            if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
+                self.store.update_sms_job(job["id"], "cancelled")
+                return True
+            self.store.update_sms_job(job["id"], "ready", reply=reply)
+        else:
+            reply = job["reply"]
+        reply = re.sub(
+            r"^(?:(?:Santa Claus|Santa):\s*)+", "", reply.strip(), flags=re.IGNORECASE
+        )
+        if _UNAPPROVED_CONTACT.search(reply):
+            from holiday_characters.engine import load_character
+
+            reply = load_character(
+                Path(os.getenv("SANTA_CHARACTER_PATH", "characters/santa"))
+            ).fallback
+        if not self.store.sms_job_eligible(job, self.config.allowed_numbers):
+            self.store.update_sms_job(job["id"], "cancelled")
+            return True
+        self.store.update_sms_job(job["id"], "sending")
+        try:
+            _, sender = self._dependencies()
+            result = sender(job["phone"], reply)
+        except Exception as error:  # noqa: BLE001 - a provider outcome can be ambiguous
+            self.logger.warning("SMS send outcome uncertain (%s)", type(error).__name__)
+            self.store.update_sms_job(job["id"], "uncertain", failure_kind="send")
+            return True
+        self.store.update_sms_job(
+            job["id"],
+            "submitted",
+            provider_sid=result.get("message_id"),
+            provider_status=result.get("status"),
+        )
+        return True
+
+    def _run(self):
+        while not self.stop_event.is_set():
+            try:
+                processed = self.process_one()
+            except Exception as error:  # noqa: BLE001 - keep the background worker alive
+                self.logger.warning("SMS worker poll failed (%s)", type(error).__name__)
+                processed = False
+            if not processed:
+                self.stop_event.wait(self.interval)
