@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from twilio.base.exceptions import TwilioException
 from twilio.request_validator import RequestValidator
@@ -21,6 +22,29 @@ class SMSConfigurationError(ValueError):
     """SMS is enabled but its required configuration is incomplete."""
 
 
+def _bounded_positive_int(
+    name: str,
+    fallback: int,
+    maximum: int | None = None,
+    *,
+    enabled: bool = True,
+) -> int:
+    raw = os.getenv(name, str(fallback)).strip()
+    if not re.fullmatch(r"[0-9]+", raw):
+        if not enabled:
+            return fallback
+        raise SMSConfigurationError(f"{name} must be a positive integer")
+    value = int(raw)
+    if value < 1 or (maximum is not None and value > maximum):
+        if not enabled:
+            return fallback
+        limit = (
+            f" between 1 and {maximum}" if maximum is not None else " greater than zero"
+        )
+        raise SMSConfigurationError(f"{name} must be{limit}")
+    return value
+
+
 @dataclass(frozen=True)
 class SMSConfig:
     enabled: bool = False
@@ -32,6 +56,8 @@ class SMSConfig:
     webhook_base_url: str = ""
     allowed_numbers: tuple[str, ...] = field(default=(), repr=False)
     allowed_numbers_configured: bool = False
+    max_body_length: int = 1600
+    max_pending: int = 20
 
     @classmethod
     def from_env(cls) -> "SMSConfig":
@@ -57,6 +83,10 @@ class SMSConfig:
             webhook_base_url=os.getenv("TWILIO_WEBHOOK_BASE_URL", "").strip(),
             allowed_numbers=allowed,
             allowed_numbers_configured="SMS_ALLOWED_NUMBERS" in os.environ,
+            max_body_length=_bounded_positive_int(
+                "SMS_MAX_BODY_LENGTH", 1600, 1600, enabled=enabled
+            ),
+            max_pending=_bounded_positive_int("SMS_MAX_PENDING", 20, enabled=enabled),
         )
         config.validate()
         return config
@@ -102,6 +132,17 @@ class SMSConfig:
         ):
             raise SMSConfigurationError(
                 "Twilio account or routing identity is malformed"
+            )
+        parsed_url = urlsplit(self.webhook_base_url)
+        if (
+            parsed_url.scheme != "https"
+            or not parsed_url.netloc
+            or parsed_url.path not in ("", "/")
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise SMSConfigurationError(
+                "TWILIO_WEBHOOK_BASE_URL must be an HTTPS origin without a path"
             )
 
 
