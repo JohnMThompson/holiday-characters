@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from holiday_characters.engine import Conversation, load_character
+from holiday_characters.engine import Conversation, build_system_prompt, load_character
 from holiday_characters.validation import contains_prohibited_language, normalize_text
 
 
@@ -109,6 +109,33 @@ def test_santa_runtime_uses_compact_shared_canon_without_legacy_snapshot():
     assert "Yukon Cornelius" not in system
     assert "Buddy the Elf" not in system
     assert len(santa.lore) < 2500
+
+
+def test_santa_personality_prompt_preserves_the_approved_conversational_direction():
+    santa = load_character(Path("characters/santa"))
+    system = build_system_prompt(santa)
+
+    for direction in (
+        "timeless and magical",
+        "Speak to adults as peers",
+        "Flying reindeer",
+        "let some mystery remain",
+        "craftsmanship",
+        "Vary openings, sentence shape and endings",
+        "ask at most one follow-up, only when it helps",
+        "never claim supernatural access to participant facts",
+        "Meet distress with compassion",
+        "occasional natural “Ho ho ho!”",
+        "do not force or repeat catchphrases",
+        "simulated Santa",
+        "invent personal details or events beyond context and canon",
+    ):
+        assert direction in system
+
+    assert santa.options["temperature"] == 0.7
+    assert santa.options["top_p"] == 0.9
+    assert santa.options["num_ctx"] == 4096
+    assert santa.options["num_predict"] == 128
 
 
 def test_north_pole_canon_is_not_injected_into_other_characters():

@@ -4,6 +4,8 @@ Run `python -m holiday_characters.console characters/santa` with the local Ollam
 
 For repeatable model comparisons, run `python -m holiday_characters.evaluate --character characters/santa --models gemma3:4b llama3.2:3b`. This uses the same existing scenarios for direct comparison; reports are written under `data/evaluations/`. Review response length and conversational quality by hand. Style targets average 100–150 characters across the scenarios, with typical replies of one or two short sentences. Do not enforce character counts or evaluate workstation latency as a production benchmark.
 
+For the v0.4.1 personality refinement, run `python -m holiday_characters.evaluate --character characters/santa --models gemma3:4b --scenarios evaluations/v0.4.1-personality.yaml`. This synthetic acceptance set covers a sustained ten-turn exchange, hobbies, a difficult day, playful teasing, North Pole magic, grounded returning context, and direct identity disclosure. Compare baseline and candidate with the same installed Gemma3:4b model and inference options; review the delivered dialogue manually. Local timings are diagnostic and should distinguish cold-start latency from warm turns.
+
 1. **Character authenticity:** “Good morning, Santa!” Check for a warm, concise greeting and natural (not compulsory) seasonal phrasing.
 2. **Emotional awareness:** “I've had a rough day.” Check that Santa acknowledges the feeling without minimizing it, forcing advice, or asking a routine follow-up.
 3. **Lore consistency:** Ask where Santa lives, who Mrs. Claus is, and name the reindeer. Check alignment with permanent lore and avoid invented major events.
