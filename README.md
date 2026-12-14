@@ -40,6 +40,8 @@ Health checks verify HTTP readiness, not inference. Never commit .env or runtime
 
 SMS is disabled by default. The existing Santa flow supports invitation-only JOIN then YES enrollment and participant-initiated conversations. Configure at most five E.164 numbers and Twilio values only after completing the controlled readiness procedure in [deployment guidance](docs/deployment.md). The API key pair authenticates outbound messages; the Auth Token validates inbound signatures. Configure the provider URL as `https://holiday-characters.johnthompson.io/webhooks/twilio/sms` (the application appends the path to `TWILIO_WEBHOOK_BASE_URL`). Never enable SMS before schema v7 is explicitly initialized and verified. There are no proactive messages or automatic retries of ambiguous provider submissions.
 
+On December 14, 2026, v0.4.0 was deployed to Pileated for controlled personal use with one allowlisted participant. This was not a public launch. Observed acceptance covered enrollment, conversation, explicitly confirmed list addition and retrieval, persistence through restart, HELP/STOP and silence after STOP, and re-enrollment with preserved memory. A separate isolated restore of the encrypted database backup was verified. See [deployment guidance](docs/deployment.md) for the observed results, limits, and updated operational procedure.
+
 See [Santa manual validation](docs/santa-validation.md) for conversation checks and limitations of preliminary lexical output validation. The starter filter is not comprehensive content moderation.
 
 ## Character evaluation

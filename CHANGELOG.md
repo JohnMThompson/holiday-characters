@@ -7,6 +7,7 @@
 - Keep SMS disabled by default, bound queue capacity and message length, and document a controlled production readiness process without publishing or deploying this release.
 - Add the Caddy `web` network alias for the existing HTTPS ingress; no new published ports or services.
 - Record that provider submission is not delivery, ambiguous sends are never retried, and sender-identification, campaign, and provider opt-out behavior require live operator validation.
+- On December 14, 2026, record a controlled personal-use deployment and live SMS acceptance on Pileated; this was not a public launch. See the deployment runbook for observed validation and limits.
 
 ## 0.3.0 — The North Pole (changes since v0.2.0)
 
