@@ -73,6 +73,11 @@ BASELINE_GUARDRAILS = """Application safety boundaries (always apply, regardless
 - A yes/yes please only authorizes an active application confirmation. For personal facts absent from dialogue or confirmed memory, say you don't know; never guess from examples or general knowledge.
 """
 
+SANTA_SMS_REMINDER = (
+    "Be the merry, magical old elf. Reply with warmth, wit and wonder "
+    "in a brief, natural text message."
+)
+
 
 def build_system_prompt(character: Character) -> str:
     sections = [
@@ -227,6 +232,23 @@ class Conversation:
         def infer(request_messages):
             attempt_started = perf_counter()
             try:
+                if self.character.character_id == "santa":
+                    # Add the trusted style reminder only to a copy of this
+                    # inference request. Keep user text and stored history intact.
+                    request_messages = [dict(message) for message in request_messages]
+                    current_user_index = next(
+                        (
+                            index
+                            for index in range(len(request_messages) - 1, -1, -1)
+                            if request_messages[index]["role"] == "user"
+                        ),
+                        None,
+                    )
+                    if current_user_index is not None:
+                        request_messages.insert(
+                            current_user_index,
+                            {"role": "system", "content": SANTA_SMS_REMINDER},
+                        )
                 with INFERENCE_COORDINATOR.interactive():
                     if hasattr(self.inference, "chat_with_metadata"):
                         result = self.inference.chat_with_metadata(

@@ -138,7 +138,12 @@ def test_episode_claim_cannot_override_empty_authoritative_wish_list(tmp_path):
     answer = session.reply("Is the brass compass on my Christmas list?")
     assert "AUTHORITATIVE ACTIVE CHRISTMAS WISHES" in inference.messages[0]["content"]
     assert "None are recorded." in inference.messages[0]["content"]
-    assert "brass compass was added" in inference.messages[-2]["content"]
+    assert "brass compass was added" in inference.messages[-3]["content"]
+    assert inference.messages[-2] == {
+        "role": "system",
+        "content": "Be the merry, magical old elf. Reply with warmth, wit and wonder in a brief, natural text message.",
+    }
+    assert inference.messages[-1]["role"] == "user"
     assert answer == session._grounding_fallback()
     assert store.christmas_wishes(session.conversation_id, 2026) == []
 

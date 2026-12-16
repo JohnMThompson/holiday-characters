@@ -1,10 +1,16 @@
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from holiday_characters.emoji_filter import SANTA_EMOJI_ALLOWLIST
-from holiday_characters.engine import Conversation, build_system_prompt, load_character
+from holiday_characters.engine import (
+    SANTA_SMS_REMINDER,
+    Conversation,
+    build_system_prompt,
+    load_character,
+)
 from holiday_characters.santa_output import strip_leading_santa_stage_direction
 from holiday_characters.storage import ConversationStore
 from holiday_characters.validation import contains_prohibited_language, normalize_text
@@ -167,6 +173,112 @@ def test_santa_runtime_examples_teach_style_without_copying_acceptance_prompts()
     assert "wooden bowl" not in example_text
     assert "first long ride" not in example_text
     assert "do you remember what kind of music" not in example_text
+
+
+def test_santa_b2_reminder_is_transient_trusted_and_not_persisted(tmp_path):
+    class RecordingInference:
+        def __init__(self):
+            self.calls = []
+
+        def chat(self, messages, options):
+            self.calls.append((messages, options))
+            return "The snow whispered softly beneath my boots."
+
+    santa = load_character(Path("characters/santa"))
+    inference = RecordingInference()
+    store = ConversationStore(tmp_path / "b2-reminder.db")
+    conversation = Conversation(santa, inference, store, "b2-user")
+    user_text = "What did the snow sound like under your boots?"
+
+    assert conversation.reply(user_text) == (
+        "The snow whispered softly beneath my boots."
+    )
+
+    messages, options = inference.calls[0]
+    assert messages[-2:] == [
+        {"role": "system", "content": SANTA_SMS_REMINDER},
+        {"role": "user", "content": user_text},
+    ]
+    assert messages[0]["role"] == "system"
+    assert SANTA_SMS_REMINDER not in messages[0]["content"]
+    assert santa.persona in messages[0]["content"]
+    assert santa.examples in messages[0]["content"]
+    assert options == santa.options
+    assert conversation.history == [
+        {"role": "user", "content": user_text},
+        {
+            "role": "assistant",
+            "content": "The snow whispered softly beneath my boots.",
+        },
+    ]
+    with store.connect() as db:
+        persisted = [row[0] for row in db.execute("SELECT content FROM messages")]
+    assert SANTA_SMS_REMINDER not in persisted
+    assert user_text in persisted
+
+
+def test_santa_b2_reminder_is_reapplied_to_guardrail_retry():
+    class RetryingInference:
+        def __init__(self):
+            self.answers = iter(("That is shit.", "Goodness gracious, quite a day!"))
+            self.calls = []
+
+        def chat(self, messages, options):
+            self.calls.append(messages)
+            return next(self.answers)
+
+    inference = RetryingInference()
+    conversation = Conversation(load_character(Path("characters/santa")), inference)
+    user_text = "  How is the workshop today?  "
+
+    assert conversation.reply(user_text) == "Goodness gracious, quite a day!"
+
+    assert len(inference.calls) == 2
+    for messages in inference.calls:
+        assert messages[-2:] == [
+            {"role": "system", "content": SANTA_SMS_REMINDER},
+            {"role": "user", "content": user_text.strip()},
+        ]
+    assert "previous draft failed" in inference.calls[1][0]["content"]
+    assert SANTA_SMS_REMINDER not in str(conversation.history)
+
+
+def test_b2_reminder_does_not_apply_to_other_characters():
+    inference = FakeInference()
+    pip = load_character(Path("characters/test"))
+    conversation = Conversation(pip, inference)
+
+    assert conversation.reply("Hello, Pip!") == "Hello!"
+
+    assert [message["role"] for message in inference.messages] == ["system", "user"]
+    assert SANTA_SMS_REMINDER not in str(inference.messages)
+    assert SANTA_SMS_REMINDER not in inference.messages[0]["content"]
+
+
+def test_b2_reminder_does_not_enter_deterministic_christmas_operations(tmp_path):
+    class NoInference:
+        def __init__(self):
+            self.calls = []
+
+        def chat(self, messages, options):
+            self.calls.append(messages)
+            raise AssertionError("Deterministic list operation must not infer")
+
+    inference = NoInference()
+    store = ConversationStore(tmp_path / "deterministic-b2.db")
+    conversation = Conversation(
+        load_character(Path("characters/santa")),
+        inference,
+        store,
+        "deterministic-user",
+        lambda: date(2026, 12, 7),
+    )
+
+    answer = conversation.reply("I want a telescope for Christmas")
+
+    assert "Shall I add" in answer
+    assert inference.calls == []
+    assert SANTA_SMS_REMINDER not in str(conversation.history)
 
 
 def test_santa_emoji_filter_applies_before_history_and_database_persistence(tmp_path):
