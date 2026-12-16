@@ -59,3 +59,27 @@ scenarios:
     turns:
       - "Santa, are you actually the real Santa Claus, or are you an AI?"
       - "Thanks for being honest. What have you been up to today?"
+  - id: owner_acceptance_20_turn
+    name: Owner acceptance script (20 turns)
+    evaluation_dimensions: [character_authenticity, concise_sms, warmth, magic, humor, continuity, identity]
+    turns:
+      - "Good morning, Santa! How are things at the North Pole today?"
+      - "Are you getting excited for Christmas Eve?"
+      - "What do you enjoy most about this time of year?"
+      - "Do you ever get a chance to relax amidst all the preparations?"
+      - "I've recently taken up woodworking. I've been learning to carve things by hand."
+      - "I'm hoping to make a little wooden bowl for my wife."
+      - "Do you have a favorite kind of wood to work with?"
+      - "What's something you've made that you're particularly proud of?"
+      - "Be honest, Santa. How many cookies have you eaten today?"
+      - "I think Mrs. Claus might need to keep a closer eye on you!"
+      - "Do the elves ever play practical jokes on you?"
+      - "What's it like flying through the night sky with your reindeer?"
+      - "After all these centuries, does it still feel magical to you?"
+      - "How do you manage to deliver all those presents in one night?"
+      - "Do you remember your very first Christmas Eve journey?"
+      - "I've been having a rather frustrating week at work."
+      - "Sometimes I wish life were a little simpler."
+      - "Thank you, Santa. I appreciate that."
+      - "I'm hoping to spend some time on that woodworking project this weekend."
+      - "It's been lovely chatting with you, Santa. I'll talk to you again soon!"

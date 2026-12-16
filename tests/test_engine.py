@@ -1,8 +1,12 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from holiday_characters.emoji_filter import SANTA_EMOJI_ALLOWLIST
 from holiday_characters.engine import Conversation, build_system_prompt, load_character
+from holiday_characters.santa_output import strip_leading_santa_stage_direction
+from holiday_characters.storage import ConversationStore
 from holiday_characters.validation import contains_prohibited_language, normalize_text
 
 
@@ -116,26 +120,118 @@ def test_santa_personality_prompt_preserves_the_approved_conversational_directio
     system = build_system_prompt(santa)
 
     for direction in (
-        "timeless and magical",
-        "Speak to adults as peers",
+        "a jolly old elf",
+        "Adults are your peers",
         "Flying reindeer",
-        "let some mystery remain",
+        "leave a little mystery",
         "craftsmanship",
-        "Vary openings, sentence shape and endings",
-        "ask at most one follow-up, only when it helps",
-        "never claim supernatural access to participant facts",
-        "Meet distress with compassion",
-        "occasional natural “Ho ho ho!”",
-        "do not force or repeat catchphrases",
+        "Vary openings, rhythm, length and endings",
+        "ask a relevant follow-up only when it helps",
+        "Never claim supernatural access or invent personal familiarity",
+        "Meet sadness with compassion",
+        "natural “Ho ho ho!” when amused or excited",
+        "No stage directions or parenthetical narration",
+        "Avoid conversational filler such as",
+        "only from this exact set",
         "simulated Santa",
-        "invent personal details or events beyond context and canon",
+        "For personal facts absent from dialogue or confirmed memory, say you don't know",
     ):
         assert direction in system
+    assert all(emoji in santa.persona for emoji in SANTA_EMOJI_ALLOWLIST)
 
     assert santa.options["temperature"] == 0.7
     assert santa.options["top_p"] == 0.9
     assert santa.options["num_ctx"] == 4096
     assert santa.options["num_predict"] == 128
+
+
+def test_santa_emoji_filter_applies_before_history_and_database_persistence(tmp_path):
+    class EmojiInference:
+        def chat(self, messages, options):
+            return "(A gentle chuckle) Merry 你好, friend! 🦌💀🎅"
+
+    store = ConversationStore(tmp_path / "emoji.db")
+    conversation = Conversation(
+        load_character(Path("characters/santa")),
+        EmojiInference(),
+        store=store,
+        user_id="alice",
+    )
+
+    answer, telemetry = conversation.reply_with_metadata("How's the North Pole?")
+
+    assert answer == "Merry 你好, friend! 🦌🎅"
+    assert conversation.history[-1]["content"] == answer
+    assert telemetry["emoji_sequences_removed"] == 1
+    assert telemetry["stage_directions_removed"] == 1
+    with store.connect() as db:
+        stored_answer = db.execute(
+            "SELECT content FROM messages WHERE role='assistant'"
+        ).fetchone()[0]
+    assert stored_answer == answer
+
+
+def test_santa_emoji_only_reply_uses_a_nonempty_safe_fallback():
+    class EmojiInference:
+        def chat(self, messages, options):
+            return "💀"
+
+    conversation = Conversation(
+        load_character(Path("characters/santa")), EmojiInference()
+    )
+    answer, telemetry = conversation.reply_with_metadata("Say something kind")
+
+    assert answer == conversation.character.fallback
+    assert conversation.history[-1]["content"] == answer
+    assert telemetry["fallback_used"] is True
+    assert telemetry["emoji_sequences_removed"] == 1
+
+
+def test_santa_emoji_only_configured_fallback_uses_fixed_safe_text():
+    class EmojiInference:
+        def chat(self, messages, options):
+            return "💀"
+
+    santa = replace(load_character(Path("characters/santa")), fallback="💀")
+    answer = Conversation(santa, EmojiInference()).reply("Say something kind")
+
+    assert answer == "Goodness gracious! Let me say that another way."
+
+
+def test_santa_approved_emoji_only_reply_uses_safe_fallback():
+    class EmojiInference:
+        def chat(self, messages, options):
+            return "🎅"
+
+    conversation = Conversation(
+        load_character(Path("characters/santa")), EmojiInference()
+    )
+    answer = conversation.reply("Say something kind")
+
+    assert answer == conversation.character.fallback
+
+
+def test_stage_direction_cleanup_is_limited_to_clear_leading_cues():
+    assert strip_leading_santa_stage_direction(
+        "(A pause, a gentle sigh) I do remember."
+    ) == ("I do remember.", 1)
+    assert strip_leading_santa_stage_direction(
+        "I made a bowl (a small one) for Mrs. Claus."
+    ) == ("I made a bowl (a small one) for Mrs. Claus.", 0)
+    assert strip_leading_santa_stage_direction(
+        "(A note about the bowl's grain) I made one too."
+    ) == ("(A note about the bowl's grain) I made one too.", 0)
+
+
+def test_emoji_filter_is_character_specific():
+    class EmojiInference:
+        def chat(self, messages, options):
+            return "Hello 💀"
+
+    pip = load_character(Path("characters/test"))
+    conversation = Conversation(pip, EmojiInference())
+
+    assert conversation.reply("Hello") == "Hello 💀"
 
 
 def test_north_pole_canon_is_not_injected_into_other_characters():

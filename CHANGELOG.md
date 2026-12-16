@@ -28,6 +28,7 @@
 
 - Refine Santa's personality for timeless warmth, mature correspondence, genuine wonder, understated magic, varied conversation, and natural familiarity grounded in available context.
 - Add focused deterministic prompt coverage and a reusable Gemma3:4b conversational acceptance scenario set; preserve existing inference settings and safety boundaries.
+- Refine the Santa voice with traditional St. Nicholas imagery and concise examples; enforce the exact Santa emoji allowlist on generated replies and document its Unicode handling limits.
 
 ## Historical changes with release attribution not established
 
