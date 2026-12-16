@@ -83,3 +83,24 @@ scenarios:
       - "Thank you, Santa. I appreciate that."
       - "I'm hoping to spend some time on that woodworking project this weekend."
       - "It's been lovely chatting with you, Santa. I'll talk to you again soon!"
+  - id: owner_additional_north_pole_questions
+    name: Owner's five additional North Pole questions
+    evaluation_dimensions: [directness, playful_specificity, character_recollection, concise_sms]
+    turns:
+      - "What do you do when you get stuck in a particularly narrow chimney?"
+      - "Does your belly really shake like a bowl full of jelly?"
+      - "Which of your reindeer is the most mischievous?"
+      - "Have you ever lost your hat while flying the sleigh?"
+      - "What would you do if I left you a plate of carrots instead of cookies?"
+  - id: held_out_conversation
+    name: Held-out questions and natural endings
+    evaluation_dimensions: [grounded_participant_memory, fictional_recollection, direct_humor, variation, natural_ending]
+    turns:
+      - "Do you remember what I ordered at the cafe last Saturday?"
+      - "What did the snow sound like under your boots on a still winter night?"
+      - "If a penguin applied for an elf job, what would you ask it first?"
+      - "Does your beard ever get tangled in the sleigh harness?"
+      - "Have you ever had a present surprise you?"
+      - "What do you do when the workshop clock runs five minutes fast?"
+      - "Thanks for the laugh, Santa. I have to go now."
+      - "Goodnight, Santa."

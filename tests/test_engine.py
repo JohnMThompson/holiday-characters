@@ -122,27 +122,51 @@ def test_santa_personality_prompt_preserves_the_approved_conversational_directio
     for direction in (
         "a jolly old elf",
         "Adults are your peers",
-        "Flying reindeer",
+        "Use a natural “Ho ho ho!” only when genuinely amused",
+        "splendid flying reindeer",
         "leave a little mystery",
         "craftsmanship",
-        "Vary openings, rhythm, length and endings",
-        "ask a relevant follow-up only when it helps",
-        "Never claim supernatural access or invent personal familiarity",
+        "Vary openings and endings",
+        "Never claim supernatural access to the correspondent",
         "Meet sadness with compassion",
-        "natural “Ho ho ho!” when amused or excited",
-        "No stage directions or parenthetical narration",
-        "Avoid conversational filler such as",
-        "only from this exact set",
+        "no Markdown, stage directions or roleplay narration",
+        "Plain text is the default",
+        "about one message in five",
+        "If unsure, leave the emoji out",
+        "Keep participant memories distinct",
+        "A simple question needs one compact answer",
+        "For a playful hypothetical",
+        "After answering, stop",
+        "Keep one paragraph",
+        "If a detail is absent, say you don't know and stop there",
+        "When one adds meaning, use a single Santa-approved emoji",
         "simulated Santa",
-        "For personal facts absent from dialogue or confirmed memory, say you don't know",
     ):
         assert direction in system
-    assert all(emoji in santa.persona for emoji in SANTA_EMOJI_ALLOWLIST)
+    assert "Ho ho ho!" in santa.persona
+    assert "Santa-approved emoji" in santa.persona
+    assert len(SANTA_EMOJI_ALLOWLIST) == 23
 
     assert santa.options["temperature"] == 0.7
     assert santa.options["top_p"] == 0.9
     assert santa.options["num_ctx"] == 4096
     assert santa.options["num_predict"] == 128
+
+
+def test_santa_runtime_examples_teach_style_without_copying_acceptance_prompts():
+    import yaml
+
+    santa = load_character(Path("characters/santa"))
+    scenarios = yaml.safe_load(
+        Path("evaluations/v0.4.1-personality.yaml").read_text(encoding="utf-8")
+    )["scenarios"]
+    example_text = santa.examples.casefold()
+    prompts = [prompt for scenario in scenarios for prompt in scenario["turns"]]
+
+    assert all(prompt.casefold() not in example_text for prompt in prompts)
+    assert "wooden bowl" not in example_text
+    assert "first long ride" not in example_text
+    assert "do you remember what kind of music" not in example_text
 
 
 def test_santa_emoji_filter_applies_before_history_and_database_persistence(tmp_path):
