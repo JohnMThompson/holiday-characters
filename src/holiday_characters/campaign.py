@@ -8,11 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 CAMPAIGN = (
-    Path(__file__).resolve().parents[2]
-    / "characters"
-    / "santa"
-    / "campaigns"
-    / "days-before-christmas-2026"
+    Path("characters").resolve() / "santa" / "campaigns" / "days-before-christmas-2026"
 )
 
 
