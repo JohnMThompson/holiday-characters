@@ -36,6 +36,16 @@ docker compose exec app python -m holiday_characters.console characters/santa
 
 Health checks verify HTTP readiness, not inference. Never commit .env or runtime data. Pileated polls published stable GitHub releases; merges alone do not deploy. See [Pileated deployment](docs/deployment.md) for installation, recovery, and production validation. HTTP health checks do not verify Ollama inference; test inference separately.
 
+## Christmas campaign preview
+
+The authored Days Before Christmas schedule can be rehearsed offline. Pass an ISO 8601 timestamp with an explicit UTC offset; the preview converts it to the campaign time zone, prints the matching scene and exact message, and resolves its JPEG for MMS. Window starts are included and ends are excluded. No messages are sent.
+
+```sh
+python -m holiday_characters.campaign --at 2026-12-24T19:30:00-06:00
+```
+
+This example selects Scene 7 and `scene-07.jpg`. A timestamp without an offset is rejected.
+
 ## SMS (v0.4.0)
 
 SMS is disabled by default. The existing Santa flow supports invitation-only JOIN then YES enrollment and participant-initiated conversations. Configure at most five E.164 numbers and Twilio values only after completing the controlled readiness procedure in [deployment guidance](docs/deployment.md). The API key pair authenticates outbound messages; the Auth Token validates inbound signatures. Configure the provider URL as `https://holiday-characters.johnthompson.io/webhooks/twilio/sms` (the application appends the path to `TWILIO_WEBHOOK_BASE_URL`). Never enable SMS before schema v7 is explicitly initialized and verified. There are no proactive messages or automatic retries of ambiguous provider submissions.
