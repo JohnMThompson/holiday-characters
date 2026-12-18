@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — Days Before Christmas (December 18, 2026)
+
+- Ship the authored proactive SMS/MMS campaign, offline preview and seven JPEGs.
+- Add schema 8 and durable campaign claims with consent checks and held uncertain submissions.
+- Verify the controlled rollout, live MMS receipt and off-host restore. See the deployment guide for scheduler activation.
+
 ## 0.4.0 — Private Santa SMS (changes since v0.3.0)
 
 - Add invitation-only Santa SMS enrollment, consent, persistent participant identity, and a durable sequential reply queue.
