@@ -47,12 +47,11 @@ def test_days_before_christmas_package():
         assert scene["channel"] == "mms"
         asset = CAMPAIGN / scene["image"]
         assert asset.parent == CAMPAIGN / "images"
-        assert asset.name.startswith(f"{scene['number']} ")
+        assert asset.name == f"scene-{scene['number']:02}.jpg"
         assert asset not in assets
         data = asset.read_bytes()
-        assert data[:4] == b"RIFF"
-        assert data[8:12] == b"WEBP"
-        assert int.from_bytes(data[4:8], "little") == len(data) - 8
+        assert data.startswith(b"\xff\xd8\xff")
+        assert data.endswith(b"\xff\xd9")
         assets.add(asset)
 
     assert days == [

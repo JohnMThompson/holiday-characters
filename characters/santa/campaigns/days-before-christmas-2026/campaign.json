@@ -22,7 +22,7 @@
       },
       "channel": "mms",
       "message": "The last of the toys are coming together beautifully. Even after all these years, the elves still amaze me with their craftsmanship. I thought I'd share a little of their handiwork with you.",
-      "image": "images/2 Jolly Elves Crafting Christmas Toys.webp"
+      "image": "images/scene-02.jpg"
     },
     {
       "number": 3,
@@ -33,7 +33,7 @@
       },
       "channel": "mms",
       "message": "Mrs. Claus and I always set aside a little time to bake together before Christmas Eve. The house smells of cinnamon and gingerbread this afternoon. It's one of my favorite traditions.",
-      "image": "images/3 Santa and Mrs. Claus Bake Gingerbread.webp"
+      "image": "images/scene-03.jpg"
     },
     {
       "number": 4,
@@ -44,7 +44,7 @@
       },
       "channel": "mms",
       "message": "I've been getting the old sleigh ready today. We've covered quite a few miles together over the years! There's always a special feeling when it's time to bring her out again.",
-      "image": "images/4 Vintage Sleigh at a Snowy Stable.webp"
+      "image": "images/scene-04.jpg"
     },
     {
       "number": 5,
@@ -55,7 +55,7 @@
       },
       "channel": "mms",
       "message": "I've been making my morning rounds with the reindeer. Rudolph wanted to say hello, although he's rather more interested in getting underway tonight. Happy Christmas Eve from the two of us!",
-      "image": "images/5 Santa and Rudolph’s Festive Selfie.webp"
+      "image": "images/scene-05.jpg"
     },
     {
       "number": 6,
@@ -66,7 +66,7 @@
       },
       "channel": "mms",
       "message": "We're all ready! Mrs. Claus has wished us a safe journey, and Rudolph is practically dancing in the snow. I'll try to send you a picture or two from along the way.",
-      "image": "images/6 Rudolph Leads a Festive Christmas Departure.webp"
+      "image": "images/scene-06.jpg"
     },
     {
       "number": 7,
@@ -77,7 +77,7 @@
       },
       "channel": "mms",
       "message": "It's a beautiful night up here. The rooftops are covered in snow, and the little lights in the windows look like stars. I thought you'd enjoy seeing the view from my seat.",
-      "image": "images/7 From Santa’s Seat Over a Sleeping Town.webp"
+      "image": "images/scene-07.jpg"
     },
     {
       "number": 8,
@@ -98,7 +98,7 @@
       },
       "channel": "mms",
       "message": "Home again, my friend! Mrs. Claus and I are enjoying a cup of cocoa by the fire. It was a wonderful night, and now I'm looking forward to a quiet Christmas Day. Merry Christmas from us both!",
-      "image": "images/9 Santa and Mrs. Claus by Firelight.webp"
+      "image": "images/scene-09.jpg"
     }
   ]
 }
