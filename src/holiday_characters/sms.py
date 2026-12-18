@@ -175,6 +175,35 @@ def send_message(
     return {"message_id": str(message.sid), "status": str(message.status)}
 
 
+def send_campaign_message(
+    to: str, body: str, *, media_url: str | None = None, config: SMSConfig | None = None
+) -> dict[str, str]:
+    """Submit an authored SMS/MMS without retrying uncertain provider calls."""
+    config = config or SMSConfig.from_env()
+    config.validate()
+    if not config.enabled:
+        raise SMSConfigurationError("SMS is disabled")
+    client = Client(
+        config.api_key_sid, config.api_key_secret, account_sid=config.account_sid
+    )
+    if hasattr(client, "http_client"):
+        client.http_client.timeout = 20
+    try:
+        kwargs = {
+            "to": to,
+            "body": body,
+            "messaging_service_sid": config.messaging_service_sid,
+        }
+        if media_url:
+            kwargs["media_url"] = [media_url]
+        message = client.messages.create(**kwargs)
+    except TwilioException:
+        raise SMSProviderError(
+            "Twilio campaign submission outcome is uncertain"
+        ) from None
+    return {"message_id": str(message.sid), "status": str(message.status)}
+
+
 def signature_is_valid(
     url: str, params: dict[str, Any], signature: str | None, auth_token: str
 ) -> bool:

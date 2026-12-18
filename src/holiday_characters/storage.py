@@ -9,7 +9,7 @@ from pathlib import Path
 
 from holiday_characters.sms import is_canonical_e164
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 MEMORY_KEY_MAX_LENGTH = 80
 MEMORY_CATEGORIES = {
     "preference",
@@ -308,6 +308,17 @@ class ConversationStore:
         connection.execute("CREATE INDEX sms_jobs_queue ON sms_jobs(state,id)")
         connection.execute("PRAGMA user_version = 7")
 
+    @staticmethod
+    def _schema_v8(connection):
+        """Add durable at-most-once claims for authored campaign delivery."""
+        connection.execute("""CREATE TABLE IF NOT EXISTS campaign_deliveries (
+            campaign_id TEXT NOT NULL, scene_id TEXT NOT NULL, phone TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('claimed','submitted','uncertain','failed','skipped')),
+            provider_sid TEXT, provider_status TEXT, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(campaign_id, scene_id, phone))""")
+        connection.execute("PRAGMA user_version = 8")
+
     def initialize(self):
         # Individual DDL statements remain inside BEGIN IMMEDIATE; executescript commits implicitly.
         with self.connect() as connection:
@@ -338,6 +349,9 @@ class ConversationStore:
                     version = 6
                 if version < 7:
                     self._schema_v7(connection)
+                    version = 7
+                if version < 8:
+                    self._schema_v8(connection)
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -492,6 +506,49 @@ class ConversationStore:
                 "SELECT state FROM sms_consent WHERE phone=?", (phone,)
             ).fetchone()
         return bool(row and row["state"] == "active")
+
+    def claim_campaign_delivery(
+        self, campaign_id: str, scene_id: str, phone: str
+    ) -> bool:
+        """Atomically reserve one submission; existing claims are never replayed."""
+        now = self._timestamp()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO campaign_deliveries "
+                "(campaign_id,scene_id,phone,state,created_at,updated_at) "
+                "VALUES(?,?,?,'claimed',?,?)",
+                (campaign_id, scene_id, phone, now, now),
+            )
+            db.commit()
+            return cursor.rowcount == 1
+
+    def update_campaign_delivery(
+        self,
+        campaign_id: str,
+        scene_id: str,
+        phone: str,
+        state: str,
+        provider_sid: str | None = None,
+        provider_status: str | None = None,
+    ) -> None:
+        """Record accepted, ambiguous, failed, or skipped submission outcome."""
+        if state not in {"submitted", "uncertain", "failed", "skipped"}:
+            raise ValueError("invalid campaign delivery state")
+        with self.connect() as db:
+            db.execute(
+                "UPDATE campaign_deliveries SET state=?,provider_sid=?,provider_status=?,updated_at=? "
+                "WHERE campaign_id=? AND scene_id=? AND phone=?",
+                (
+                    state,
+                    provider_sid,
+                    provider_status,
+                    self._timestamp(),
+                    campaign_id,
+                    scene_id,
+                    phone,
+                ),
+            )
 
     def enqueue_sms(
         self,

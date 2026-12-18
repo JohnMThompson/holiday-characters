@@ -6,7 +6,7 @@ GitHub is the source of truth. A systemd timer runs an installed, application-sp
 
 The production Compose file joins the existing external `inference` network, the private `app_private` network, and the existing external Caddy `web` network with the service-level alias `holiday-characters`. Because `web` is shared, network membership alone does not isolate this app from other network members. Restrict public access through Caddy routing: only the exact `POST /webhooks/twilio/sms` path should proxy to the app. The app continues to bind `127.0.0.1:8085` on the host and publishes no additional port. Configure `TWILIO_WEBHOOK_BASE_URL=https://holiday-characters.johnthompson.io` because the application appends `/webhooks/twilio/sms` during signature validation. The web network must already exist; its creation and Caddy routing belong to the separate ingress work item. The health check establishes only that the application endpoint responds, not successful Ollama inference.
 
-The v0.4.0 application adds participant-initiated Santa SMS and migrates SQLite schema 5→6→7. SMS remains disabled by default. Release polling selects only published stable versions; a merge or feature branch does not deploy.
+The v0.4.0 application adds participant-initiated Santa SMS and migrates SQLite schema 5→6→7. The campaign delivery change adds schema 8 for durable campaign claims; initialize it deliberately with the admin command before enabling SMS or campaign delivery. Both remain disabled by default. Release polling selects only published stable versions; a merge or feature branch does not deploy.
 
 ### v0.4.0 controlled personal-use deployment (December 14, 2026)
 

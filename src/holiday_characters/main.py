@@ -11,13 +11,14 @@ from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Request, Response
 
+from holiday_characters.campaign_delivery import campaign_media
 from holiday_characters.sms import (
     SMSConfig,
     SMSConfigurationError,
     is_canonical_e164,
     signature_is_valid,
 )
-from holiday_characters.storage import ConversationStore, StorageError
+from holiday_characters.storage import SCHEMA_VERSION, ConversationStore, StorageError
 
 logger = logging.getLogger(__name__)
 _UNAPPROVED_CONTACT = re.compile(
@@ -47,9 +48,9 @@ async def lifespan(_app):
             store = ConversationStore(database)
             with store.connect() as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version != 7:
+            if version != SCHEMA_VERSION:
                 raise SMSConfigurationError(
-                    f"SMS requires SQLite schema version 7; found {version}"
+                    f"SMS requires SQLite schema version {SCHEMA_VERSION}; found {version}"
                 )
             worker = SMSConversationWorker(store, config)
             worker.start()
@@ -62,6 +63,12 @@ async def lifespan(_app):
 app = FastAPI(title="Holiday Characters", lifespan=lifespan)
 MAX_SMS_MEDIA_COUNT = 10
 MAX_WEBHOOK_BYTES = 65536
+
+
+@app.api_route("/campaign-media/{image_name}", methods=["GET", "HEAD"])
+async def serve_campaign_media(image_name: str, request: Request):
+    """Serve approved campaign JPEGs on the configured public app origin."""
+    return campaign_media(image_name, head=request.method == "HEAD")
 
 
 @app.get("/health")
