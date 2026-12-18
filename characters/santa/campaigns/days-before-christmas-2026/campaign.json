@@ -1,0 +1,104 @@
+{
+  "id": "days-before-christmas-2026",
+  "character": "santa",
+  "timezone": "America/Chicago",
+  "scenes": [
+    {
+      "number": 1,
+      "id": "tea-at-the-north-pole",
+      "send_window": {
+        "start": "2026-12-20T16:00:00",
+        "end": "2026-12-20T18:00:00"
+      },
+      "channel": "sms",
+      "message": "Mrs. Claus and I are enjoying a cup of tea and talking about the busy days ahead. I must admit, I'm getting rather excited! How are things with you?"
+    },
+    {
+      "number": 2,
+      "id": "the-last-of-the-toys",
+      "send_window": {
+        "start": "2026-12-21T10:00:00",
+        "end": "2026-12-21T12:00:00"
+      },
+      "channel": "mms",
+      "message": "The last of the toys are coming together beautifully. Even after all these years, the elves still amaze me with their craftsmanship. I thought I'd share a little of their handiwork with you.",
+      "image": "images/2 Jolly Elves Crafting Christmas Toys.webp"
+    },
+    {
+      "number": 3,
+      "id": "baking-gingerbread",
+      "send_window": {
+        "start": "2026-12-22T15:00:00",
+        "end": "2026-12-22T17:00:00"
+      },
+      "channel": "mms",
+      "message": "Mrs. Claus and I always set aside a little time to bake together before Christmas Eve. The house smells of cinnamon and gingerbread this afternoon. It's one of my favorite traditions.",
+      "image": "images/3 Santa and Mrs. Claus Bake Gingerbread.webp"
+    },
+    {
+      "number": 4,
+      "id": "the-faithful-old-sleigh",
+      "send_window": {
+        "start": "2026-12-23T17:00:00",
+        "end": "2026-12-23T19:00:00"
+      },
+      "channel": "mms",
+      "message": "I've been getting the old sleigh ready today. We've covered quite a few miles together over the years! There's always a special feeling when it's time to bring her out again.",
+      "image": "images/4 Vintage Sleigh at a Snowy Stable.webp"
+    },
+    {
+      "number": 5,
+      "id": "christmas-eve-morning",
+      "send_window": {
+        "start": "2026-12-24T09:00:00",
+        "end": "2026-12-24T11:00:00"
+      },
+      "channel": "mms",
+      "message": "I've been making my morning rounds with the reindeer. Rudolph wanted to say hello, although he's rather more interested in getting underway tonight. Happy Christmas Eve from the two of us!",
+      "image": "images/5 Santa and Rudolph’s Festive Selfie.webp"
+    },
+    {
+      "number": 6,
+      "id": "the-grand-departure",
+      "send_window": {
+        "start": "2026-12-24T16:00:00",
+        "end": "2026-12-24T17:30:00"
+      },
+      "channel": "mms",
+      "message": "We're all ready! Mrs. Claus has wished us a safe journey, and Rudolph is practically dancing in the snow. I'll try to send you a picture or two from along the way.",
+      "image": "images/6 Rudolph Leads a Festive Christmas Departure.webp"
+    },
+    {
+      "number": 7,
+      "id": "from-santas-seat",
+      "send_window": {
+        "start": "2026-12-24T19:00:00",
+        "end": "2026-12-24T21:00:00"
+      },
+      "channel": "mms",
+      "message": "It's a beautiful night up here. The rooftops are covered in snow, and the little lights in the windows look like stars. I thought you'd enjoy seeing the view from my seat.",
+      "image": "images/7 From Santa’s Seat Over a Sleeping Town.webp"
+    },
+    {
+      "number": 8,
+      "id": "a-few-miles-to-go",
+      "send_window": {
+        "start": "2026-12-24T21:30:00",
+        "end": "2026-12-24T22:30:00"
+      },
+      "channel": "sms",
+      "message": "Still quite a few miles ahead of me tonight! I'll be stopping by your house before long, so don't stay up too late. Merry Christmas, my friend!"
+    },
+    {
+      "number": 9,
+      "id": "home-again",
+      "send_window": {
+        "start": "2026-12-25T09:00:00",
+        "end": "2026-12-25T11:00:00"
+      },
+      "channel": "mms",
+      "message": "Home again, my friend! Mrs. Claus and I are enjoying a cup of cocoa by the fire. It was a wonderful night, and now I'm looking forward to a quiet Christmas Day. Merry Christmas from us both!",
+      "image": "images/9 Santa and Mrs. Claus by Firelight.webp"
+    }
+  ]
+}
