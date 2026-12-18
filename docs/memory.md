@@ -2,7 +2,7 @@
 
 ## Production behavior
 
-Persistent conversations use SQLite schema version 6. Versions 1–5 migrate in place inside an explicit operator-run `admin init` transaction. Schema v6 adds independent SMS consent state and provider-event evidence without altering character history. Conversation history is retained in SQLite; inference receives the latest 12 messages plus bounded older context and episodic summaries. Memories and episodes remain scoped to a single user-character conversation.
+The current SQLite schema is version 8. Schema changes are applied through explicit operator-run `admin init`. Schema v7 added SMS identity and job tables. Schema v8 added campaign delivery claims, separate from conversation memory. Schema v6 adds independent SMS consent state and provider-event evidence without altering character history. Conversation history is retained in SQLite; inference receives the latest 12 messages plus bounded older context and episodic summaries. Memories and episodes remain scoped to a single user-character conversation.
 
 ### Episodic conversation summaries
 

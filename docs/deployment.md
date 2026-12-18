@@ -23,7 +23,15 @@ Observed acceptance included:
 
 The release poller and scheduled backups were enabled after validation. The validated snapshot was created on Chickadee at 20:56 UTC on December 14, 2026 (snapshot `dea433b1`). Keep operational records free of secrets, phone numbers, and transcripts.
 
-Known limits remain: public enrollment is unavailable; there is no proactive outreach or MMS; campaign alignment is deferred and must be revisited before expanding live use. Known character gaps are linked in issues [#8](https://github.com/JohnMThompson/holiday-characters/issues/8) and [#9](https://github.com/JohnMThompson/holiday-characters/issues/9): false persistence claims, natural wish intent and contextual list retrieval gaps, and occasional repetitive expressions. Keep explicit confirmation and deterministic memory authority. Do not claim comprehensive compliance, delivery verification, or full disaster recovery.
+At v0.4.0, public enrollment, proactive outreach and MMS were unavailable. Known character gaps are linked in issues [#8](https://github.com/JohnMThompson/holiday-characters/issues/8) and [#9](https://github.com/JohnMThompson/holiday-characters/issues/9): false persistence claims, natural wish intent and contextual list retrieval gaps, and occasional repetitive expressions. Keep explicit confirmation and deterministic memory authority. Do not claim comprehensive compliance, delivery verification, or full disaster recovery.
+
+### v0.5.0 production rollout (December 18, 2026)
+
+The operator paused release polling, verified backups, rehearsed schema 7 → 8 with exact row equality across the ten original tables, stopped production writers, preserved a recovery copy and explicitly migrated under the backup lock. The candidate passed health, two-way SMS, HTTPS GET for all seven JPEGs, and a controlled MMS receipt using a separate test campaign ID. A post-migration off-host snapshot passed isolated schema, integrity and foreign-key checks.
+
+After publication, the operator started the existing poller service once. It deployed and recorded v0.5.0 at `f535644c9d8c58c20a506e999c7d6c4184e2baf8`. The image and HTTP health were verified and automatic polling resumed. The poller does not migrate or revert SQLite. Use a schema-compatible image for recovery and preserve live data before considering an older backup.
+
+Pileated's separate campaign timer was then enabled for December 20–25 Central Time. The host timer controls activation and selects SMS-allowlisted numbers with active enrollment. The one-shot CLI's environment flag remained off. The first tick was scheduled for December 20 at 4 p.m. Central. No scheduled delivery had yet been observed.
 
 ## Initial Pileated installation
 
@@ -135,7 +143,7 @@ DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_char
 DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin delete-user '<exact-id>' --confirm-user '<exact-id>'
 ```
 
-Create a validated SQLite backup at a new, explicit destination. It uses SQLite's online backup API, validates integrity and foreign keys, and publishes atomically only after validation. Existing destinations are never overwritten. Confirm the live root-owned backup wrapper's actual name and flags on Pileated before integrating this invocation; its schema 5 validation must be updated and reviewed to accept schema 7:
+Create a validated SQLite backup at a new, explicit destination. It uses SQLite's online backup API, validates integrity and foreign keys, and publishes atomically only after validation. Existing destinations are never overwritten. Confirm the live root-owned backup wrapper's actual name and flags on Pileated before integrating this invocation; the installed gate must support the deployed schema. On December 18 the Holiday Characters gate accepted schemas 7 and 8:
 
 ```sh
 DATABASE_PATH=/srv/data/holiday-characters/characters.db python3 -m holiday_characters.admin backup /srv/backups/holiday-characters/characters-$(date +%F-%H%M%S).db
