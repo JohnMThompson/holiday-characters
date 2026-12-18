@@ -1,0 +1,7 @@
+[Unit]
+Description=Deliver the due Holiday Characters campaign message
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/holiday-characters/campaign-tick.sh
