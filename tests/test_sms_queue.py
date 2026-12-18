@@ -302,7 +302,7 @@ def test_schema6_migration_preserves_conversation_and_consent(tmp_path):
         db.execute("PRAGMA user_version=6")
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         assert (
             db.execute(
                 "SELECT state FROM sms_consent WHERE phone=?", (PHONE,)
@@ -645,7 +645,7 @@ def test_enabled_sms_lifespan_fails_closed_without_schema7(tmp_path, monkeypatch
     monkeypatch.setattr(
         main.SMSConfig, "from_env", lambda: main.SMSConfig(enabled=True)
     )
-    with pytest.raises(Exception, match="requires SQLite schema version 7"):
+    with pytest.raises(Exception, match="requires SQLite schema version 8"):
 
         async def lifecycle():
             async with main.lifespan(main.app):

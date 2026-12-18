@@ -183,6 +183,6 @@ def test_v4_migration_creates_episode_table_without_changing_messages(tmp_path):
         db.execute("DROP TABLE sms_consent")
     store.initialize()
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 4
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

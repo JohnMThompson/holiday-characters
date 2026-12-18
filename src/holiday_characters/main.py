@@ -17,7 +17,7 @@ from holiday_characters.sms import (
     is_canonical_e164,
     signature_is_valid,
 )
-from holiday_characters.storage import ConversationStore, StorageError
+from holiday_characters.storage import SCHEMA_VERSION, ConversationStore, StorageError
 
 logger = logging.getLogger(__name__)
 _UNAPPROVED_CONTACT = re.compile(
@@ -47,9 +47,9 @@ async def lifespan(_app):
             store = ConversationStore(database)
             with store.connect() as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version != 7:
+            if version != SCHEMA_VERSION:
                 raise SMSConfigurationError(
-                    f"SMS requires SQLite schema version 7; found {version}"
+                    f"SMS requires SQLite schema version {SCHEMA_VERSION}; found {version}"
                 )
             worker = SMSConversationWorker(store, config)
             worker.start()
