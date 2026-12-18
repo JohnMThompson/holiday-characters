@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -66,3 +66,45 @@ def test_days_before_christmas_package():
         "2026-12-25",
     ]
     assert assets == set((CAMPAIGN / "images").iterdir())
+
+
+def test_preview_selects_each_window_and_resolves_mms_attachments():
+    from holiday_characters.campaign import preview
+
+    manifest = json.loads((CAMPAIGN / "campaign.json").read_text(encoding="utf-8"))
+    for scene in manifest["scenes"]:
+        instant = datetime.fromisoformat(scene["send_window"]["start"]).replace(
+            tzinfo=ZoneInfo(manifest["timezone"])
+        )
+        output = preview(instant)
+        assert f"Scene {scene['number']}: {scene['id']}" in output
+        assert f"Channel: {scene['channel'].upper()}" in output
+        assert scene["message"] in output
+        if scene["number"] in {1, 8}:
+            assert "Attachment:" not in output
+        else:
+            assert str(CAMPAIGN / scene["image"]) in output
+            assert (CAMPAIGN / scene["image"]).is_file()
+
+
+def test_preview_converts_utc_and_observes_exclusive_window_end():
+    from holiday_characters.campaign import preview
+
+    output = preview(datetime.fromisoformat("2026-12-25T01:30:00+00:00"))
+    assert "Scene 7: from-santas-seat" in output
+    assert str(CAMPAIGN / "images/scene-07.jpg") in output
+
+    end = datetime.fromisoformat("2026-12-24T21:00:00-06:00")
+    assert "No scene due" in preview(end)
+    assert "Scene 7:" in preview(end - timedelta(minutes=1))
+
+
+def test_preview_reports_gap_and_rejects_naive_timestamp():
+    import pytest
+
+    from holiday_characters.campaign import preview
+
+    gap = datetime.fromisoformat("2026-12-24T21:15:00-06:00")
+    assert "No scene due" in preview(gap)
+    with pytest.raises(ValueError, match="explicit UTC offset"):
+        preview(datetime.fromisoformat("2026-12-24T19:30:00"))
