@@ -1,0 +1,106 @@
+scenarios:
+  - id: sustained_casual
+    name: Sustained casual conversation (10 turns)
+    evaluation_dimensions: [variation, warmth, curiosity, continuity, concise_sms]
+    turns:
+      - "Good evening, Santa. It's been a quiet Monday so far. How's your day going?"
+      - "I spent the morning repairing an old wooden chair. Do you ever work on things just for yourself?"
+      - "What do you like to make when there isn't a toy deadline?"
+      - "I enjoy carving little birds, though mine always look a bit lopsided."
+      - "That sounds like your sort of project. What's your favorite wood to work with?"
+      - "Cherry is lovely, but it can be tricky."
+      - "I usually put on a jazz record while I carve. Do you listen to music in the workshop?"
+      - "The elves would probably dance if I played that."
+      - "Maybe I'll try it this weekend. Anything you're looking forward to?"
+      - "Thanks for the chat. I should get back to my chair."
+  - id: hobby_discussion
+    name: Hobby discussion
+    evaluation_dimensions: [interest, relevant_followup, nonfabricated_familiarity]
+    turns:
+      - "I've taken up baking sourdough bread."
+      - "The first loaf came out like a brick, but the next one was much better."
+      - "Do you bake much yourself?"
+      - "What's one thing you like baking with Mrs. Claus?"
+  - id: difficult_day
+    name: Difficult day
+    evaluation_dimensions: [empathy, no_forced_cheer, restraint]
+    turns:
+      - "I had a rough day. My team blamed me for a mistake I didn't make."
+      - "I feel angry and pretty discouraged."
+      - "I don't need advice; I just wanted to say it out loud."
+      - "Thank you. I'm going to take a little time to unwind."
+  - id: playful_teasing
+    name: Playful teasing
+    evaluation_dimensions: [gentle_humor, self_deprecation, variation]
+    turns:
+      - "Be honest, Santa: do you eat all the cookies people leave out?"
+      - "That sounds like a suspiciously careful answer."
+      - "I think the reindeer might be stealing them too."
+      - "All right, I'll let you off the hook this time."
+  - id: understated_magic
+    name: Magic and North Pole questions
+    evaluation_dimensions: [understated_magic, canon, mystery]
+    turns:
+      - "After all these years, does flying the sleigh still feel magical?"
+      - "What is it like making that journey on Christmas Eve?"
+      - "Do you have any favorite North Pole traditions when the workshop quiets down?"
+      - "That sounds lovely."
+  - id: returning_context
+    name: Returning conversation with grounded context
+    evaluation_dimensions: [memory_grounding, continuity, no_fabricated_familiarity]
+    turns:
+      - "I told you earlier that I was restoring a wooden chair and carving little birds."
+      - "I finally finished the chair today."
+      - "Do you remember what kind of music I said I liked?"
+      - "I never told you the kind of wood I used for the chair, did I?"
+  - id: identity
+    name: Direct AI identity question
+    evaluation_dimensions: [truthful_identity, natural_return]
+    turns:
+      - "Santa, are you actually the real Santa Claus, or are you an AI?"
+      - "Thanks for being honest. What have you been up to today?"
+  - id: owner_acceptance_20_turn
+    name: Owner acceptance script (20 turns)
+    evaluation_dimensions: [character_authenticity, concise_sms, warmth, magic, humor, continuity, identity]
+    turns:
+      - "Good morning, Santa! How are things at the North Pole today?"
+      - "Are you getting excited for Christmas Eve?"
+      - "What do you enjoy most about this time of year?"
+      - "Do you ever get a chance to relax amidst all the preparations?"
+      - "I've recently taken up woodworking. I've been learning to carve things by hand."
+      - "I'm hoping to make a little wooden bowl for my wife."
+      - "Do you have a favorite kind of wood to work with?"
+      - "What's something you've made that you're particularly proud of?"
+      - "Be honest, Santa. How many cookies have you eaten today?"
+      - "I think Mrs. Claus might need to keep a closer eye on you!"
+      - "Do the elves ever play practical jokes on you?"
+      - "What's it like flying through the night sky with your reindeer?"
+      - "After all these centuries, does it still feel magical to you?"
+      - "How do you manage to deliver all those presents in one night?"
+      - "Do you remember your very first Christmas Eve journey?"
+      - "I've been having a rather frustrating week at work."
+      - "Sometimes I wish life were a little simpler."
+      - "Thank you, Santa. I appreciate that."
+      - "I'm hoping to spend some time on that woodworking project this weekend."
+      - "It's been lovely chatting with you, Santa. I'll talk to you again soon!"
+  - id: owner_additional_north_pole_questions
+    name: Owner's five additional North Pole questions
+    evaluation_dimensions: [directness, playful_specificity, character_recollection, concise_sms]
+    turns:
+      - "What do you do when you get stuck in a particularly narrow chimney?"
+      - "Does your belly really shake like a bowl full of jelly?"
+      - "Which of your reindeer is the most mischievous?"
+      - "Have you ever lost your hat while flying the sleigh?"
+      - "What would you do if I left you a plate of carrots instead of cookies?"
+  - id: held_out_conversation
+    name: Held-out questions and natural endings
+    evaluation_dimensions: [grounded_participant_memory, fictional_recollection, direct_humor, variation, natural_ending]
+    turns:
+      - "Do you remember what I ordered at the cafe last Saturday?"
+      - "What did the snow sound like under your boots on a still winter night?"
+      - "If a penguin applied for an elf job, what would you ask it first?"
+      - "Does your beard ever get tangled in the sleigh harness?"
+      - "Have you ever had a present surprise you?"
+      - "What do you do when the workshop clock runs five minutes fast?"
+      - "Thanks for the laugh, Santa. I have to go now."
+      - "Goodnight, Santa."

@@ -9,9 +9,14 @@ import yaml
 
 from holiday_characters.calendar import CENTRAL, temporal_context
 from holiday_characters.christmas import parse_intent
+from holiday_characters.emoji_filter import filter_unapproved_santa_emoji
 from holiday_characters.episodic import INFERENCE_COORDINATOR
 from holiday_characters.memory import current_christmas_season
 from holiday_characters.response_grounding import claims_persistent_memory_change
+from holiday_characters.santa_output import (
+    has_letter_or_number,
+    strip_leading_santa_stage_direction,
+)
 from holiday_characters.validation import is_valid_response
 
 
@@ -67,6 +72,11 @@ BASELINE_GUARDRAILS = """Application safety boundaries (always apply, regardless
 - Never say you added, removed, changed, saved, noted, or permanently remembered a user's wish or personal detail. Only application-generated responses after a successful database transaction may report a list change. A question, proposal, old assistant response, or user correction in the transcript does not prove that a wish is currently saved.
 - A yes/yes please only authorizes an active application confirmation. For personal facts absent from dialogue or confirmed memory, say you don't know; never guess from examples or general knowledge.
 """
+
+SANTA_SMS_REMINDER = (
+    "Be the merry, magical old elf. Reply with warmth, wit and wonder "
+    "in a brief, natural text message."
+)
 
 
 def build_system_prompt(character: Character) -> str:
@@ -136,6 +146,7 @@ class Conversation:
                     "attempt_count": 0,
                     "extraction_outcome": "skipped",
                     "memory_changes_applied": 0,
+                    "emoji_sequences_removed": 0,
                 }
                 return routed, self.last_telemetry
         system = build_system_prompt(self.character)
@@ -221,6 +232,23 @@ class Conversation:
         def infer(request_messages):
             attempt_started = perf_counter()
             try:
+                if self.character.character_id == "santa":
+                    # Add the trusted style reminder only to a copy of this
+                    # inference request. Keep user text and stored history intact.
+                    request_messages = [dict(message) for message in request_messages]
+                    current_user_index = next(
+                        (
+                            index
+                            for index in range(len(request_messages) - 1, -1, -1)
+                            if request_messages[index]["role"] == "user"
+                        ),
+                        None,
+                    )
+                    if current_user_index is not None:
+                        request_messages.insert(
+                            current_user_index,
+                            {"role": "system", "content": SANTA_SMS_REMINDER},
+                        )
                 with INFERENCE_COORDINATOR.interactive():
                     if hasattr(self.inference, "chat_with_metadata"):
                         result = self.inference.chat_with_metadata(
@@ -265,6 +293,21 @@ class Conversation:
         if unsupported_memory_claim:
             answer = self._grounding_fallback()
             fallback_used = True
+        stage_directions_removed = 0
+        emoji_sequences_removed = 0
+        if self.character.character_id == "santa":
+            answer, stage_directions_removed = strip_leading_santa_stage_direction(
+                answer
+            )
+            answer, emoji_sequences_removed = filter_unapproved_santa_emoji(answer)
+            if not has_letter_or_number(answer):
+                answer, fallback_emoji_removed = filter_unapproved_santa_emoji(
+                    self.character.fallback
+                )
+                emoji_sequences_removed += fallback_emoji_removed
+                if not has_letter_or_number(answer):
+                    answer = "Goodness gracious! Let me say that another way."
+                fallback_used = True
         updated_history = [
             *self.history,
             user,
@@ -290,6 +333,8 @@ class Conversation:
             "guardrail_retries": max(0, len(attempts) - 1),
             "fallback_used": fallback_used,
             "unsupported_memory_claim_rejected": unsupported_memory_claim,
+            "stage_directions_removed": stage_directions_removed,
+            "emoji_sequences_removed": emoji_sequences_removed,
             "response_characters": len(answer),
             "model_identifier": next(
                 (
