@@ -9,9 +9,9 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import HTTPException, Response
 
+from holiday_characters.campaign import campaign_path
 from holiday_characters.sms import (
     SMSConfig,
     SMSProviderError,
@@ -20,15 +20,10 @@ from holiday_characters.sms import (
 )
 from holiday_characters.storage import ConversationStore, StorageError
 
-CAMPAIGN_DIR = (
-    Path(__file__).resolve().parents[2]
-    / "characters/santa/campaigns/days-before-christmas-2026"
-)
-app = FastAPI(title="Holiday campaign media")
+CAMPAIGN_DIR = campaign_path()
 
 
-@app.get("/campaign-media/{image_name}")
-def campaign_media(image_name: str):
+def campaign_media(image_name: str, *, head: bool = False):
     """Serve only approved JPEG assets with the correct MIME type."""
     if (
         Path(image_name).name != image_name
@@ -39,12 +34,18 @@ def campaign_media(image_name: str):
     image = CAMPAIGN_DIR / "images" / image_name
     if not image.is_file():
         raise HTTPException(status_code=404)
-    return FileResponse(image, media_type="image/jpeg")
+    size = image.stat().st_size
+    return Response(
+        content=b"" if head else image.read_bytes(),
+        media_type="image/jpeg",
+        headers={"Content-Length": str(size)},
+    )
 
 
 def due_scene(
-    at: datetime, campaign_dir: Path = CAMPAIGN_DIR
+    at: datetime, campaign_dir: Path | None = None
 ) -> tuple[dict | None, dict]:
+    campaign_dir = campaign_dir or campaign_path()
     manifest = json.loads((campaign_dir / "campaign.json").read_text(encoding="utf-8"))
     if at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("timestamp must include an explicit UTC offset")
@@ -68,7 +69,7 @@ def deliver_tick(
     enabled: bool,
     media_origin: str,
     sender=send_campaign_message,
-    campaign_dir: Path = CAMPAIGN_DIR,
+    campaign_dir: Path | None = None,
 ) -> dict[str, int]:
     """Deliver the currently due scene to explicitly authorized enrolled recipients."""
     if not enabled:
@@ -104,6 +105,13 @@ def deliver_tick(
             counts["skipped"] += 1
             continue
         if not store.claim_campaign_delivery(manifest["id"], scene["id"], phone):
+            counts["skipped"] += 1
+            continue
+        # Consent can change between the initial check and the durable claim.
+        if not store.sms_is_eligible(phone, recipients):
+            store.update_campaign_delivery(
+                manifest["id"], scene["id"], phone, "skipped"
+            )
             counts["skipped"] += 1
             continue
         try:

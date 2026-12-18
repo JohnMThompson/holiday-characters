@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Request, Response
 
+from holiday_characters.campaign_delivery import campaign_media
 from holiday_characters.sms import (
     SMSConfig,
     SMSConfigurationError,
@@ -62,6 +63,12 @@ async def lifespan(_app):
 app = FastAPI(title="Holiday Characters", lifespan=lifespan)
 MAX_SMS_MEDIA_COUNT = 10
 MAX_WEBHOOK_BYTES = 65536
+
+
+@app.api_route("/campaign-media/{image_name}", methods=["GET", "HEAD"])
+async def serve_campaign_media(image_name: str, request: Request):
+    """Serve approved campaign JPEGs on the configured public app origin."""
+    return campaign_media(image_name, head=request.method == "HEAD")
 
 
 @app.get("/health")

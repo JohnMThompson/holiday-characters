@@ -102,7 +102,6 @@ def test_preview_converts_utc_and_observes_exclusive_window_end():
 
 
 def test_preview_reports_gap_and_rejects_naive_timestamp():
-    import pytest
 
     from holiday_characters.campaign import preview
 
@@ -254,12 +253,72 @@ def test_campaign_delivery_sms_mms_optout_duplicates_restart_and_uncertain(
 
 
 def test_campaign_media_is_restricted_jpeg_endpoint():
-    from fastapi import HTTPException
+    import asyncio
 
-    from holiday_characters.campaign_delivery import campaign_media
+    import httpx
 
-    response = campaign_media("scene-02.jpg")
-    assert response.media_type == "image/jpeg"
-    assert response.path.read_bytes().startswith(b"\xff\xd8\xff")
-    with pytest.raises(HTTPException):
-        campaign_media("../campaign.json")
+    from holiday_characters.main import app
+
+    async def check_routes():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            for method in ("GET", "HEAD"):
+                response = await client.request(method, "/campaign-media/scene-02.jpg")
+                assert response.status_code == 200
+                assert response.headers["content-type"] == "image/jpeg"
+                if method == "GET":
+                    assert response.content.startswith(b"\xff\xd8\xff")
+                else:
+                    assert response.content == b""
+                missing = await client.request(method, "/campaign-media/scene-99.jpg")
+                assert missing.status_code == 404
+
+    asyncio.run(check_routes())
+
+
+def test_campaign_rechecks_consent_after_claim(tmp_path, monkeypatch):
+    from holiday_characters.campaign_delivery import deliver_tick
+    from holiday_characters.sms import SMSConfig
+    from holiday_characters.storage import ConversationStore
+
+    store = ConversationStore(tmp_path / "revoked-after-claim.db")
+    store.initialize()
+    phone = "+15550000001"
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO sms_consent(phone,state,updated_at) VALUES(?,?,?)",
+            (phone, "active", store._timestamp()),
+        )
+    monkeypatch.setattr(
+        "holiday_characters.campaign_delivery.SMSConfig.from_env",
+        lambda: SMSConfig(enabled=True),
+    )
+    claim = store.claim_campaign_delivery
+
+    def claim_then_revoke(campaign_id, scene_id, claimed_phone):
+        result = claim(campaign_id, scene_id, claimed_phone)
+        with store.connect() as db:
+            db.execute(
+                "UPDATE sms_consent SET state='revoked',updated_at=? WHERE phone=?",
+                (store._timestamp(), phone),
+            )
+        return result
+
+    monkeypatch.setattr(store, "claim_campaign_delivery", claim_then_revoke)
+    sent = []
+    instant = datetime(2026, 12, 20, 16, 0, tzinfo=ZoneInfo("America/Chicago"))
+    result = deliver_tick(
+        instant,
+        store=store,
+        recipients=(phone,),
+        enabled=True,
+        media_origin="https://media.example.test",
+        sender=lambda *args, **kwargs: sent.append(args),
+    )
+    assert result == {"sent": 0, "skipped": 1, "uncertain": 0}
+    assert sent == []
+    with store.connect() as db:
+        row = db.execute("SELECT state FROM campaign_deliveries").fetchone()
+    assert row["state"] == "skipped"

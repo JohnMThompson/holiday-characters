@@ -12,8 +12,14 @@ CAMPAIGN = (
 )
 
 
-def preview(at: datetime, campaign_dir: Path = CAMPAIGN) -> str:
+def campaign_path() -> Path:
+    """Resolve the merged campaign directory from the repository working root."""
+    return CAMPAIGN
+
+
+def preview(at: datetime, campaign_dir: Path | None = None) -> str:
     """Render the scene due at an aware instant, or a no-scene message."""
+    campaign_dir = campaign_dir or campaign_path()
     manifest = json.loads((campaign_dir / "campaign.json").read_text(encoding="utf-8"))
     if at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("timestamp must include an explicit UTC offset (ISO 8601)")
