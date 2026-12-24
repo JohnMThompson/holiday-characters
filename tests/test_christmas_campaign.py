@@ -21,7 +21,7 @@ def test_days_before_christmas_package():
     assert manifest["timezone"] == "America/Chicago"
     timezone = ZoneInfo(manifest["timezone"])
     scenes = manifest["scenes"]
-    assert [scene["number"] for scene in scenes] == list(range(1, 10))
+    assert [scene["number"] for scene in scenes] == list(range(1, 14))
     assert len({scene["id"] for scene in scenes}) == len(scenes)
 
     previous_end = None
@@ -66,6 +66,10 @@ def test_days_before_christmas_package():
         "2026-12-24",
         "2026-12-24",
         "2026-12-25",
+        "2026-12-26",
+        "2026-12-26",
+        "2026-12-27",
+        "2026-12-28",
     ]
     assert assets == set((CAMPAIGN / "images").iterdir())
 

@@ -99,6 +99,50 @@
       "channel": "mms",
       "message": "Home again, my friend! Mrs. Claus and I are enjoying a cup of cocoa by the fire. It was a wonderful night, and now I'm looking forward to a quiet Christmas Day. Merry Christmas from us both!",
       "image": "images/scene-09.jpg"
+    },
+    {
+      "number": 10,
+      "id": "putting-the-sleigh-away",
+      "send_window": {
+        "start": "2026-12-26T09:00:00",
+        "end": "2026-12-26T11:00:00"
+      },
+      "channel": "mms",
+      "message": "I put the old sleigh away this morning. There was still a little frost on the runners when I pulled the cover over her. I gave her a pat before I shut the door. She’s earned a good rest!",
+      "image": "images/scene-10.jpg"
+    },
+    {
+      "number": 11,
+      "id": "tending-to-rudolph",
+      "send_window": {
+        "start": "2026-12-26T15:00:00",
+        "end": "2026-12-26T17:00:00"
+      },
+      "channel": "mms",
+      "message": "I spent a little time brushing Rudolph this afternoon. When I got to the spot behind his ear, he stepped a little closer. I think he would have been quite happy for me to stay out there all afternoon!",
+      "image": "images/scene-11.jpg"
+    },
+    {
+      "number": 12,
+      "id": "closing-the-workshop",
+      "send_window": {
+        "start": "2026-12-27T16:00:00",
+        "end": "2026-12-27T18:00:00"
+      },
+      "channel": "mms",
+      "message": "The elves swept the workshop and put the tools back on their hooks today. It’s rather quiet in there now. Bernard was the last one out. Well, he was the last one out twice, if you count going back for his hat!",
+      "image": "images/scene-12.jpg"
+    },
+    {
+      "number": 13,
+      "id": "tea-with-mrs-claus",
+      "send_window": {
+        "start": "2026-12-28T15:00:00",
+        "end": "2026-12-28T17:00:00"
+      },
+      "channel": "mms",
+      "message": "Mrs. Claus and I had tea by the fire this afternoon. We sat there so long she had to warm the pot twice!\n\nMerry Christmas and Happy New Year!",
+      "image": "images/scene-13.jpg"
     }
   ]
 }
